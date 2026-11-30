@@ -360,7 +360,12 @@ test("a partial clone is read as it is: nothing is fetched, whatever git's versi
   const clone = () => {
     const dir = mkdtempSync(join(tmpdir(), "harness-partial-"));
     git(dir, "clone", "-q", "--filter=blob:none", `file://${origin}`, "c");
-    return join(dir, "c");
+    const root = join(dir, "c");
+    // The clone commits below; CI has no global identity.
+    git(root, "config", "user.email", "test@example.com");
+    git(root, "config", "user.name", "Test");
+    git(root, "config", "commit.gpgsign", "false");
+    return root;
   };
   const clones = [clone(), clone(), clone()];
   // A commit made after the clones: only the remote has it.
