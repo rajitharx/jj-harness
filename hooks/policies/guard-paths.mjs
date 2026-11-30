@@ -31,7 +31,7 @@ export async function guardPaths(input, config) {
       return {
         kind: "block",
         metrics: { verdict: "deny", rule: "protectedPaths" },
-        reason: `Blocked ${input.tool_name} on ${raw}: it matches the protected path pattern "${pattern}" (config.protectedPaths). Secrets, keys and .git internals are off-limits to the agent. Ask the user to make this change themselves, or read configuration from a non-secret file instead. (A project's .harness/config.json can add protected paths, and exempt a specific path with allowPaths, but can't remove the built-in patterns.)`,
+        reason: `Blocked ${input.tool_name} on ${raw}: it matches the protected path pattern "${pattern}" (config.protectedPaths). The harness blocks the agent's file edits to secrets, keys and .git internals. Ask the user to make this change themselves, or put the setting in a non-secret file instead. (A project's .harness/config.json can add protected paths, and exempt a specific path with allowPaths, but can't remove the built-in patterns.)`,
       };
     }
   }

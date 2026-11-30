@@ -17,7 +17,7 @@ description: Review the current change (branch diff or staged diff) for correctn
    - the base ref and the exact diff commands you used (and the diff itself, unless it is very large);
    - the list of changed files and the intent of the change in one or two sentences;
    - the project's rules files: `CLAUDE.md` and `AGENTS.md` at the root (and any in the changed directories), which it must read and check the change against;
-   - the plugin path (two levels above this skill's base directory, which you were told when the skill loaded), and the check command to run: `node "<plugin>/bin/harness.mjs" verify --base <base>` with the same base ref as the diff (plain `verify` only for a staged or uncommitted-only review, since without `--base` it sees only uncommitted work). Tell it that `verify: nothing ran` (exit 0) means no checks executed, not a pass;
+   - the plugin path (two levels above this skill's base directory, which you were told when the skill loaded), and the check command to run: `node "<plugin>/bin/harness.mjs" verify --base <base>` with the same base ref as the diff (plain `verify` only for a staged or uncommitted-only review, since without `--base` it sees only uncommitted work). Tell it that `verify: nothing ran` (exit 0) means no checks executed, not a pass, and to run the command with nothing appended (a compound command needs its own permission approval and may be refused);
    - any focus areas the user named.
 
    The agent is read-only and returns findings tagged `blocking`, `should-fix` or `nit`, each with file:line, evidence, a fix and CONFIRMED or PLAUSIBLE, plus a "Checked and fine" list and a verdict.

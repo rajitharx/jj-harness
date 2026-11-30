@@ -210,7 +210,7 @@ test("e2e: one session through SessionStart, guards, format-on-edit and the Stop
   assert.match(text.stdout, /^left out {16}1 uncommitted file from before the session$/m);
   assert.match(text.stdout, /^stages {18}lint ✓ 1\/1 · typecheck not configured · test ✓ 1\/1$/m);
   assert.match(text.stdout, /^gate {20}2 stops · 1 block · final: pass after 1 block$/m);
-  assert.match(text.stdout, /^caught {18}1 failure fixed before stop \(test 1\)$/m);
+  assert.match(text.stdout, /^caught {18}1 blocked stop followed by a pass \(test 1\)$/m);
   assert.match(text.stdout, /^guards {18}1 deny \(bash: rm-rf-dangerous\) · 1 path deny$/m);
 });
 

@@ -913,7 +913,9 @@ test("session scope: the HEAD note appears only when HEAD moved", async () => {
   touch(root);
   assert.doesNotMatch((await stop(root)).verdict.reason, /HEAD moved/);
   commitAll(root);
-  assert.match((await stop(root)).verdict.reason, /HEAD moved during this session/);
+  const { reason } = (await stop(root)).verdict;
+  assert.match(reason, /HEAD moved during this session/);
+  assert.match(reason, /That includes your own commits/, "an ordinary commit mustn't read as someone else's code");
 });
 
 test("session scope: a snapshot that becomes usable during a run doesn't mark the wider list as passed either", async () => {

@@ -145,7 +145,14 @@ for (const [name, manifest, expected, note] of [
   ["an escape is reported", '[workspace]\nmembers = ["c\\u002Fa"]\n', [], /isn't in a form that is parsed/],
   ["a multi-line string member is reported", '[workspace]\nmembers = ["""c/a/one"""]\n', [], /isn't in a form that is parsed/],
   ["a quoted table header is reported", '["workspace"]\nmembers = ["c/a/*"]\n', [], /quoted .* table/],
+  ["a quoted members key is reported", '[workspace]\n"members" = ["c/a/*"]\n', [], /a quoted `workspace`, `members` or `exclude` key/],
+  ["a single-quoted members key is reported, over lines too", "[workspace]\n'members' = [\n  'c/a/*',\n]\n", [], /quoted .* key/],
+  ["a quoted exclude key is reported, and the members followed", '[workspace]\nmembers = ["c/*/*"]\n"exclude" = ["c/a"]\n', ALL, /quoted .* key/],
+  ["a quoted part of the dotted form is reported", 'workspace."members" = ["c/a/*"]\n', [], /quoted .* key/],
+  ["a quoted dotted workspace is reported", '"workspace".members = ["c/a/*"]\n', [], /quoted .* key/],
+  ["a quoted inline workspace table is reported", '"workspace" = { members = ["c/a/*"] }\n', [], /quoted .* key/],
   ["a character class is reported", '[workspace]\nmembers = ["c/[ab]/*", "c/b/*"]\n', ["c/b/three"], /Cargo\.toml: 1 pattern isn't followed/],
+  ["another quoted key says nothing", '[workspace]\n"resolver" = "2"\nmembers = ["c/b/*"]\n[dependencies]\n"members" = "1"\n', ["c/b/three"]],
 ]) {
   test(`workspaces: Cargo: ${name}`, () => {
     const d = detectProject(fixture({ "Cargo.toml": manifest, ...members }), { only: [".", ...ALL] });
@@ -185,6 +192,13 @@ test("workspaces: a single-stack project whose workspace file matches nothing ke
   const d = detectProject(fixture({ "package.json": { ...VITEST, workspaces: ["packages/*"] } }));
   assert.deepEqual(d.verify, detectProject(fixture({ "package.json": VITEST })).verify);
   assert.deepEqual(paths(d), ["."]);
+});
+
+test("workspaces: the root's note doesn't claim a package's commands run from the root", () => {
+  const d = detectProject(fixture({ "package.json": { workspaces: ["packages/*"] }, ...node("packages/a") }));
+  assert.deepEqual(shape(d.verify).test.map(([cwd]) => cwd), ["packages/a"]);
+  hasNote(d, /This is a workspace \(monorepo\)\. A command without a `cwd` runs from the root/);
+  noNote(d, /Commands run from the root/);
 });
 
 test("workspaces: deep packages get cwd entries, and --packages reaches them", () => {
@@ -282,11 +296,36 @@ test("workspaces: the walk stops after 5000 directories, and says so", () => {
   hasNote(d, /more than 5000 directories; the search stopped/);
 });
 
-test("workspaces: only the first 400 matched directories are looked at", () => {
-  const root = fixture({ "package.json": { workspaces: ["w/*"] } });
-  for (let i = 0; i < 410; i++) mkdirSync(join(root, "w", String(i)), { recursive: true });
-  hasNote(detectProject(root), /match 410 directories; only the first 400/);
+test("workspaces: only the first 400 matched packages are looked at", () => {
+  const dirs = Array.from({ length: 410 }, (_, i) => `w/${i}`);
+  const root = fixture({ "package.json": { workspaces: ["w/*"] }, ...at("package.json", "{}", ...dirs) });
+  hasNote(detectProject(root), /match 410 directories that hold a manifest; only the first 400/);
 });
+
+// Under `**` most matches are source directories; they must not use up the cap of 400.
+for (const [manifest, content] of [
+  ["package.json", VITEST],
+  ["pyproject.toml", "[project]\n"],
+  ["setup.py", ""],
+  ["setup.cfg", ""],
+  ["Pipfile", ""],
+  ["uv.lock", ""],
+  ["poetry.lock", ""],
+  ["requirements-dev.txt", "pytest\n"],
+  ["go.mod", GOMOD],
+  ["Cargo.toml", CRATE],
+  ["App.sln", ""],
+  ["App.SLNX", ""],
+  ["App.csproj", ""],
+]) {
+  test(`workspaces: directories without a manifest don't crowd out a package with ${manifest}`, () => {
+    const root = fixture({ "package.json": { workspaces: ["w/**"] }, [`w/zz/deep/${manifest}`]: content });
+    for (let i = 0; i < 410; i++) mkdirSync(join(root, "w", "aa", String(i)), { recursive: true });
+    const d = detectProject(root);
+    assert.ok(paths(d).includes("w/zz/deep"), JSON.stringify(paths(d)));
+    noNote(d, /only the first 400/);
+  });
+}
 
 for (const [name, file, text] of [
   ["many ** segments", "package.json", JSON.stringify({ workspaces: Array(100).fill("**/**/**/**/**/**/**/zz") })],

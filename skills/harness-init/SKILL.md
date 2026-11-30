@@ -13,7 +13,7 @@ node "<skill base dir>/../../bin/harness.mjs" init --write    # writes the files
 node "<skill base dir>/../../bin/harness.mjs" init --packages apps/web,apps/backend   # monorepo: only these packages
 ```
 
-Replace `<skill base dir>` with that absolute path. Run it from the project root (or any directory inside it).
+Replace `<skill base dir>` with that absolute path. Run it from the project root (or any directory inside it). Run each as one command, with nothing appended (no `;`, `&&`, pipe or `echo`): a compound command needs its own permission approval and may be refused.
 
 ## Steps
 

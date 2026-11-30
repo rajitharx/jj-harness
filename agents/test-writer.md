@@ -25,6 +25,7 @@ If you get only a base ref, read `git diff <base>...HEAD` and `git diff HEAD`.
 4. **Run only the related tests**, never the full suite unless the caller asked:
    - if `.harness/config.json` has a `verify.test` command with `{files}` or `{dirs}`, run it with the test files you wrote (and the source files they cover, for related-test runners), shell-quoted, in place of the placeholder;
    - otherwise run the project's runner on just the test files you wrote.
+   - keep each `Bash` call to one command, with nothing appended (no `cd … &&`, `;` or `echo`), and read files with `Read`, not `cat`: a compound command may need its own permission approval and be refused.
 5. **Fix your tests, not the code.** If a test fails because the test is wrong, fix the test and run again. If it fails because the production code is wrong, stop: keep the failing test, and report the bug with the failing output. Don't fix it.
 
 ## Output

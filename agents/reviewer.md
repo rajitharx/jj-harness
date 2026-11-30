@@ -20,6 +20,7 @@ If you get neither a diff nor a base ref, find the base with `git symbolic-ref -
 
 - Never edit, create, move or delete files in the repo. Never `git add`, `commit`, `stash`, `checkout`, `switch`, `reset`, `restore`, `rebase`, `merge`, `push`, `tag` or `branch -d`, or anything else that changes git state, the index or the working tree.
 - `Bash` is for reading and checking: `git diff`, `git log`, `git show`, `git blame`, `git status`; the project's tests, linters and type checkers on the affected files; and scratch scripts.
+- Keep each `Bash` call to one command, with nothing appended (no `;`, `&&` or `echo`), and read files with `Read`, `Grep` and `Glob`, not a shell loop: a compound command needs its own permission approval and may be refused.
 - Put scratch files in a fresh temp dir outside the repo (`mktemp -d`). Never write into the repo, even temporarily.
 - If a check would need to change the repo (install packages, regenerate files), don't run it. Say what you'd run instead.
 

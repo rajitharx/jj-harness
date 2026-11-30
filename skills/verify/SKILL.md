@@ -11,7 +11,7 @@ The CLI lives in this plugin, two levels above this skill. You were told this sk
 node "<skill base dir>/../../bin/harness.mjs" verify
 ```
 
-Replace `<skill base dir>` with that absolute path.
+Replace `<skill base dir>` with that absolute path. Run it as one command, with nothing appended (no `;`, `&&`, pipe or `echo`): a compound command needs its own permission approval and may be refused.
 
 - It runs lint, typecheck and test through the same runner as the Stop gate, on the files that differ from HEAD (each command's `files` filter applies). The Stop gate picks files differently: only what the session changed, including its commits, so `verify` also checks uncommitted work the gate leaves out as older than the session. It prints one line per stage, `ok`, `FAILED` with the output tail, or `skipped` with the reason, then `verify: passed`, `verify: failed (...)` or `verify: nothing ran`.
 - Exit codes: 0 passed **or nothing ran**, 1 a check failed, 2 a usage error, an unknown `--base` ref, or the config or git couldn't be read. Exit 0 alone doesn't mean passed: read the last line.

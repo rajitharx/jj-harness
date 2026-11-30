@@ -136,7 +136,10 @@ async function init(flags, { cwd, out, err, options = {} }) {
     writeFileSync(join(root, c.path), c.text);
   }
   for (const c of changes) out(`${c.action.padEnd(10)}${c.path}${c.why ? ` (${c.why})` : ""}\n`);
-  if (detection.notes.length) out(`\nNotes:\n${detection.notes.map((n) => `- ${n}`).join("\n")}\n`);
+  // The notes come from detection, so beside a kept config they may be about commands it replaced.
+  const kept = changes.some((c) => c.path === CONFIG_PATH && c.action === "kept");
+  const heading = kept ? "Notes (about the detected proposal, not the config that was kept):" : "Notes:";
+  if (detection.notes.length) out(`\n${heading}\n${detection.notes.map((n) => `- ${n}`).join("\n")}\n`);
   out("\nInstalled the plugin in this session? Run /reload-plugins (or restart Claude Code) so its skills and hooks load; until then /harness:* says \"Unknown skill\".\n");
   return 0;
 }
@@ -285,11 +288,12 @@ async function verify(flags, { cwd, out, err, options = {} }) {
     return 2;
   }
 
+  const noun = files.length === 1 ? "file" : "files";
   const scope = all
-    ? "files (--all: every tracked file)"
+    ? `${noun} (--all: every tracked file)`
     : base !== undefined
-      ? `changed files (${base}...HEAD plus the working tree)`
-      : "changed files";
+      ? `changed ${noun} (${base}...HEAD plus the working tree)`
+      : `changed ${noun}`;
   out(`verify: ${files.length} ${scope} in ${config.root}\n`);
   const failed = [];
   let ran = 0;

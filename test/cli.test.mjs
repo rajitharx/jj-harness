@@ -151,11 +151,13 @@ test("init --write keeps an existing config unless --force-config", async () => 
   assert.equal(kept.code, 0, kept.stderr);
   assert.match(kept.stdout, /^kept      \.harness\/config\.json \(exists and differs from the proposal; pass --force-config to replace it\)$/m);
   assert.equal(readFileSync(join(root, ".harness/config.json"), "utf8"), mine, "byte-identical");
+  assert.match(kept.stdout, /^Notes \(about the detected proposal, not the config that was kept\):$/m);
   assert.match(readFileSync(join(root, "CLAUDE.md"), "utf8"), /- Test: `make test-related FILES=\{files\}`/);
 
   const forced = await cli(root, "init", "--write", "--force-config");
   assert.equal(forced.code, 0, forced.stderr);
   assert.match(forced.stdout, /^replaced  \.harness\/config\.json$/m);
+  assert.match(forced.stdout, /^Notes:$/m);
   assert.equal(loadConfig(root).verify.test.run, "npx --no -- vitest related --run --passWithNoTests {files}");
 });
 
@@ -185,7 +187,7 @@ test("verify: passes on changed files, fails with exit 1 and the output tail", a
   writeFile(root, "README.md", "docs\n");
   const ok = await cli(root, "verify");
   assert.equal(ok.code, 0, ok.stdout + ok.stderr);
-  assert.match(ok.stdout, /^verify: 2 changed files/m);
+  assert.match(ok.stdout, /^verify: 2 changed files /m);
   assert.match(ok.stdout, /^skipped  lint \(no command configured\)$/m);
   assert.match(ok.stdout, /^ok       typecheck: exit 0$/m);
   assert.match(ok.stdout, /^ok       test: node -e .* -- src\/a\.ts$/m);
@@ -196,6 +198,7 @@ test("verify: passes on changed files, fails with exit 1 and the output tail", a
   writeFile(failing, "src/a.ts", "x\n");
   const bad = await cli(failing, "verify");
   assert.equal(bad.code, 1);
+  assert.match(bad.stdout, /^verify: 1 changed file in /m);
   assert.match(bad.stdout, /^FAILED   lint: echo lint-broke >&2; exit 3 \(exit 3\)$/m);
   assert.match(bad.stdout, /^lint-broke$/m);
   assert.match(bad.stdout, /^ok       test: exit 0$/m, "later stages still run and report");
@@ -418,7 +421,7 @@ test("stats: the default reports the most recent session that has a gate run", a
       "escapes                 not checked  (stats --escapes)",
       "stages                  lint ✓ 8/10 · test ✓ 6/10",
       "gate                    2 stops · 1 block · final: pass after 1 block",
-      "caught                  1 failure fixed before stop (lint 1)",
+      "caught                  1 blocked stop followed by a pass (lint 1)",
       "format-on-edit          no edits recorded",
       "guards                  0 bash denies · 0 path denies",
       "",

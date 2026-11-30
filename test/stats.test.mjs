@@ -176,7 +176,7 @@ test("the human block for one session", () => {
       "escapes                 not checked  (stats --escapes)",
       "stages                  lint ✓ 8/10 · typecheck skipped · test ✓ 6/10",
       "gate                    3 stops · 2 blocks · final: pass after 2 blocks",
-      "caught                  2 failures fixed before stop (lint 1, test 1)",
+      "caught                  2 blocked stops followed by a pass (lint 1, test 1)",
       "format-on-edit          12/12 ok",
       "guards                  1 deny (bash: force-push-main) · 0 path denies",
     ].join("\n"),

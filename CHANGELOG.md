@@ -17,13 +17,21 @@ All notable changes to this project are documented here. The format is based on 
 - `stats` has an `escapes` row under coverage, which reads `not checked  (stats --escapes)` unless asked for.
 - Under a solution-style root, and in packages only a workspace file lists, a typecheck that would write a `.tsbuildinfo` (`composite` or `incremental`) gets the flags that stop it, and a package that references other projects gets none. Elsewhere the command is unchanged, and a note says what it writes.
 - Detection no longer reads a manifest that links outside the project.
-
+- When `harness-init` looks for a package's Rust edition in a parent `Cargo.toml`, the search stops at the project root.
 - **The Stop gate checks what the session changed.** SessionStart saves a per-session snapshot (`HEAD` and a content hash of each uncommitted file) under `.harness/state/sessions/`. The gate now checks files committed mid-session as well as new uncommitted changes, and leaves out uncommitted work from before the session until its content changes; its notices say how many files it left out. After `/clear`, the previous session's uncommitted work is earlier work. Pulls, merges, rebases, resets and branch switches bring the files they change into scope. Without a usable snapshot (an older, forked or unreadable session, or no git) the gate behaves as before. `harness verify` picks files as before.
 - `stats` shows how many uncommitted files the last gate run left out (`coverage.excluded` in `--json`), and coverage counts only the session's files.
-- A block reason is built to fit Claude Code's limit: what the agent must know comes first, a very long command is shortened, and the output gets the room that is left. When `HEAD` moved a file during the session, it says the failing code may not be the agent's.
+- A block reason is built to fit Claude Code's limit: what the agent must know comes first, a very long command is shortened, and the output gets the room that is left. When `HEAD` moved a file during the session, it says that covers the agent's own commits, and that after a pull, merge, rebase, reset or branch switch the failing code may not be the agent's.
+- The `stats` line for caught failures reads `N blocked stops followed by a pass`. It read `N failures fixed before stop`, but it counts blocked stops: one failure blocked three times counts three, even when the gate gave up before it was fixed.
+- The skills that run the CLI, and both agents, say to run each command on its own. In live sessions an appended `; echo …` or a `cd … &&` needed its own permission approval and was refused.
+- When `init --write` keeps your config, it says its notes are about the detected proposal.
 
 ### Fixed
 
+- **A `**` workspace pattern no longer drops packages.** The limit of 400 matched directories was applied before looking for a manifest, so source directories could crowd out real packages. It now counts packages only.
+- A quoted `workspace`, `members` or `exclude` key in `Cargo.toml` is still not read, but now gets a note instead of being ignored in silence.
+- The workspace note no longer says every command runs from the root; a package's commands run in its own directory.
+- A `guard-paths` denial no longer says secrets are "off-limits to the agent": it blocks edits, not reads.
+- `harness verify` says `1 changed file`, not `1 changed files`.
 - **A long file list no longer breaks a stage.** A `{files}` or `{dirs}` command (and `format`) is kept under 100,000 bytes and run in batches when needed, in the Stop gate and `harness verify`. Before, the command couldn't be started and the gate blocked on it.
 - **A check that can't be done no longer blocks.** When a stage's command can't be started, or a batched list runs out of time, the gate allows the stop, says which stage did not run and records no pass (`not-run` in `stats`, which doesn't count it as a failure caught). So a command that hangs inside a split list is allowed, not blocked. A timeout of a command that wasn't split still blocks, unless split commands before it in the same stage had used over half of its time limit; then it counts as not run too.
 - `guard-bash` checks a script fed to a shell when the shell is given `-` (`echo '…' | bash -`) or `/dev/stdin`, has a redirect (`| sh 2>&1`, `| bash>log`, `| 2>/dev/null bash`, `bash 2>&1 <<< '…'`), takes `--rcfile`/`--init-file`, or is followed by a comment.
