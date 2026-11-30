@@ -148,8 +148,8 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] Format-on-edit and the Stop gate against real changes
 - [x] `harness:test-writer`, `/harness:review` (with `harness:reviewer`), `/harness:verify`, `/harness:stats`, `/harness:plan`, `/harness:handoff`
 - [x] `/harness:ship` (headless; it opened this step's own PR)
-- [x] `/harness:harness-init` as a skill (only its CLI was run)
-- [x] The same in an interactive session (the agents and skills ran headlessly), driven by a script through a pseudo-terminal, not used by a person
+- [x] `/harness:harness-init` as a skill (headless)
+- [x] The hooks, `stats`, `review`, `verify`, `plan`, `handoff` and both agents in an interactive session, driven by the implementing agent through a pseudo-terminal, not used by a person (`harness-init` and `ship` ran headlessly only)
 
 ## second-runner: a second JavaScript test runner ✅
 
@@ -960,8 +960,8 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 
 **Verified**
 - `npm test`: 1021/1021 passing (998 on `main`).
-- `/harness:harness-init` as a skill (headless, two turns on the clone): it ran the dry run, reported the three packages, raised the Docker and second-runner problems, tried the backend commands only, said none was verified (the run's allowlist refused `dotnet`; it found no `jest`, `vitest` or `tsc` installed), asked its questions, then ran `init --write`, edited the config to the answers and ran `init --write` again. `verify`, `protectedPaths` and `blockedCommands` matched the config that had been deleted. The gate then showed `no checks ran`.
-- Interactive sessions, **typed by a script through a Python pseudo-terminal; no person used them**. The script accepted the workspace trust prompt for the fixture and answered "No" to every permission prompt.
+- `/harness:harness-init` as a skill (headless, two turns on the clone): it ran the dry run, reported the three packages, raised the Docker and second-runner problems, tried the backend commands only, said none was verified (the run's allowlist refused `dotnet`; it found no `jest`, `vitest` or `tsc` installed), asked its questions, then ran `init --write`, edited the config to the answers and ran `init --write` again. `verify`, `protectedPaths` and `blockedCommands` matched the config that had been deleted. Detection didn't reproduce it (its proposal differed): the clone's `CLAUDE.md` harness block and progress notes still described that config, the skill's recommendations cited them, and the answers accepted those recommendations. The gate then showed `no checks ran`.
+- Interactive sessions, **run through a Python pseudo-terminal driver; no person used them**. The implementing agent (Claude) chose each prompt and sent it after reading the screen (the driver only types what it is given; no script held the prompts). In the same way it accepted the workspace trust prompt for the fixture and answered "No" to every permission prompt.
   - Hooks: SessionStart, both guards (a force-push to `main` and an edit of `.env` were denied; the remote and the file were unchanged), format-on-edit (4/4 ok), and the Stop gate.
   - Session scope with real SessionStart input (`source` `startup`, and `clear` after `/clear`; `resume` in the headless run kept the first snapshot): a file left dirty before the session, which would have failed lint, was left out and named. A commit made mid-turn was checked: the gate blocked it on lint three times (the agent wouldn't go against the instruction that caused the failure), gave up and said so, and passed after the follow-up commit, leaving one pass record. After `/clear` it said nothing had changed in the session and one earlier file was left out.
   - Skills `stats`, `review`, `verify`, `plan` and `handoff`, and the agents `harness:reviewer` (approve with two findings; it changed nothing) and `harness:test-writer` (two tests added, 3/3 passing).
@@ -998,3 +998,9 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - `.harness/` files count toward the gate's fingerprint, so writing a plan or a handoff note re-ran the checks on an unchanged test file.
 - In a workspace whose root has no tools, the root still gets a "No related-test command" note.
 - `stats` counts blocked stops, not distinct failures (the label now says so).
+
+**Review round 1** (PR #23, one blocking)
+- **Checklist (blocking).** The interactive box read as covering `harness-init` and `ship`, and two boxes kept wording from when they were open. They now name what ran, and the rationale's next step lists the two that haven't run interactively.
+- The entry says the implementing agent sent the interactive prompts, and why the `harness-init` result matched the deleted config.
+- Added a test for the limit of 5,000 matched directories checked for a manifest; the CHANGELOG says the directory limits can still leave packages out. The rationale counts both live links.
+- No new nested sessions. `npm test`: 1023/1023 passing.

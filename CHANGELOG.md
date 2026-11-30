@@ -27,7 +27,7 @@ All notable changes to this project are documented here. The format is based on 
 
 ### Fixed
 
-- **A `**` workspace pattern no longer drops packages.** The limit of 400 matched directories was applied before looking for a manifest, so source directories could crowd out real packages. It now counts packages only.
+- **A `**` workspace pattern no longer lets source directories crowd out packages.** The limit of 400 matched directories was applied before looking for a manifest; it now counts packages only. The limits on directories (5,000 read in the search, and 5,000 matches checked for a manifest) can still leave packages out, and a note says so.
 - A quoted `workspace`, `members` or `exclude` key in `Cargo.toml` is still not read, but now gets a note instead of being ignored in silence.
 - The workspace note no longer says every command runs from the root; a package's commands run in its own directory.
 - A `guard-paths` denial no longer says secrets are "off-limits to the agent": it blocks edits, not reads.

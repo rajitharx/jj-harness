@@ -302,6 +302,23 @@ test("workspaces: only the first 400 matched packages are looked at", () => {
   hasNote(detectProject(root), /match 410 directories that hold a manifest; only the first 400/);
 });
 
+// `w/*` reads only `w`, so this reaches the limit on manifest checks, not the one on the walk.
+for (const [name, matched, past] of [
+  ["exactly 5000 matched directories are all checked", 5000, false],
+  ["past 5000 matched directories, the rest aren't checked for a manifest", 5001, true],
+]) {
+  test(`workspaces: ${name}`, () => {
+    // "zz" sorts after every other directory, so it is the first one past the limit.
+    const root = fixture({ "package.json": { workspaces: ["w/*"] }, ...node("w/a0000", "w/zz") });
+    for (let i = 1; i < matched - 1; i++) mkdirSync(join(root, "w", `a${String(i).padStart(4, "0")}`));
+    const d = detectProject(root);
+    assert.deepEqual(paths(d), past ? [".", "w/a0000"] : [".", "w/a0000", "w/zz"]);
+    if (past) hasNote(d, /match 5001 directories; only the first 5000 are checked for a manifest, so packages may be missing/);
+    else noNote(d, /checked for a manifest/);
+    noNote(d, /the search stopped there/);
+  });
+}
+
 // Under `**` most matches are source directories; they must not use up the cap of 400.
 for (const [manifest, content] of [
   ["package.json", VITEST],
