@@ -24,7 +24,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | second-runner | `harness-init` warns about a second JavaScript test runner | ✅ |
 | 0.3.1 | Release the two `init` warnings, with review follow-ups | ✅ |
 | roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
-| guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ⬜ |
+| guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ✅ |
 | session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ⬜ |
 | monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ⬜ |
 | escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
@@ -169,12 +169,12 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] README Quickstart describes the repository as public
 - [x] Rationale: the two open questions recorded as decided by default; the order of the next steps
 
-## guard-redirects: close the piped-script bypasses ⬜
+## guard-redirects: close the piped-script bypasses ✅
 
-- [ ] A shell given `-` still reads stdin: `echo 'rm -rf /' | bash -` is blocked
-- [ ] Redirects on the shell aren't read as its script file: `… | sh 2>&1`, `… | bash > log`, `… | bash 2>/dev/null` and `… | bash &> log` are blocked, as is a redirect before a here-string (`bash 2>&1 <<< 'rm -rf /'`)
-- [ ] A literal `\n` in `printf` or `echo -e` text separates commands: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are blocked
-- [ ] Table-driven must-block and must-allow cases (a real script file with a redirect, such as `echo x | bash script.sh > log`, stays allowed); README, the `guards` known gaps, CHANGELOG and rationale
+- [x] A shell given `-` still reads stdin: `echo 'rm -rf /' | bash -` is blocked
+- [x] Redirects on the shell aren't read as its script file: `… | sh 2>&1`, `… | bash > log`, `… | bash 2>/dev/null` and `… | bash &> log` are blocked, as is a redirect before a here-string (`bash 2>&1 <<< 'rm -rf /'`)
+- [x] A literal `\n` in `printf` or `echo -e` text separates commands: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are blocked, as is `echo` without `-e` (zsh and some `sh` expand it)
+- [x] Table-driven must-block and must-allow cases (a real script file with a redirect, such as `echo x | bash script.sh > log`, stays allowed); README, the `guards` known gaps, CHANGELOG and rationale
 
 ## session-scope-gate: check only the session's changes ⬜
 
@@ -664,10 +664,7 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - Only `echo`/`printf` (optionally through `cat`/`tee`) are followed into a shell. Other producers (`python -c … | sh`, `cat file | bash`, `base64 -d | sh`) and quoting forms such as `echo "$VAR"` are not inspected.
 - `echo 'rm -rf /' | bash --rcfile x` is allowed: a long option's value is read as the script file.
 - `allowPaths` entries are trusted as written; there's no warning for a broad glob like `.env*`.
-- Found in the PR #18 review, fix planned in `guard-redirects`:
-  - `echo 'rm -rf /' | bash -` is allowed: `-` is read as the script file.
-  - A redirect on a shell that reads the pipe is read as the script file, so `| sh 2>&1`, `| bash > log` and `| bash 2>/dev/null` are allowed. So is a redirect before a here-string (`bash 2>&1 <<< 'rm -rf /'`); after it, the command is blocked.
-  - A literal `\n` inside the text isn't treated as a new line: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are allowed.
+- Found in the PR #18 review and fixed in [`guard-redirects`](#guard-redirects-close-the-piped-script-bypasses-2026-11-30): `bash -`, a redirect on a shell that reads the pipe or precedes a here-string, and a literal `\n` in `printf` or `echo` text.
 
 ### 0.3.0: Release and doc fix (2026-11-24)
 
@@ -775,3 +772,26 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - The README Quickstart said the repository is private; it is public. It now says HTTPS needs no account or token, and the checkout command uses the HTTPS URL. Checked: `gh repo view` reports `PUBLIC`, and an anonymous clone succeeds. With Claude Code 2.1.332, an empty config directory, no git credentials and a stub `ssh` that always fails, `claude plugin marketplace add`, `install`, `marketplace update` and `update` succeeded from a shell over HTTPS. `/plugin` inside a session wasn't tried.
 - The suggested sentence that `/plugin` installs and plugin updates don't fall back to HTTPS was left out. The host-marketplace docs say it about a `github` plugin source; this plugin's source is `./`, inside the marketplace clone. The README gives `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` as the remedy if SSH still fails.
 - Non-blocking: more bypasses added to the README limitation and the `guards` known gaps, each confirmed by calling `guardBash`, with the fix planned as `guard-redirects`. Rationale follow-up 1 no longer says the recorded fingerprint serves escape tracking.
+
+### guard-redirects: close the piped-script bypasses (2026-11-30)
+
+**Shipped**
+- The parser reads an unquoted redirection as a word of its own (`bash>log` is `bash`, `>log`; `>|` is no longer a pipe) and records it. A segment now has `argv` (arguments without redirections and their targets) and `redirects`. Redirections before the command are skipped, so `| 2>&1 bash` is a shell.
+- Whether a shell reads stdin, its `-c` script and the `cat`/`tee` stages are all read from `argv`. `-` ends a shell's options like `--`. Here-strings come from `redirects`, so their order among other redirections doesn't matter.
+- `echo` and `printf` text fed to a shell is checked with `\n` read as a new line, including `echo` without `-e` (not with `-E`). `echo` text is also still checked as written. A `printf` format is reused while arguments remain (`printf '%s\n' true 'rm -rf /'`); `%b` arguments are expanded, `%s` arguments aren't.
+- Inside double quotes, a backslash is dropped only before `$`, a backtick, `"`, `\` or a new line, as in a POSIX shell, so `printf "true\n…"` keeps its `\n`.
+- The regex that trimmed trailing `\n` could backtrack quadratically; it is now a loop.
+
+**Verified:** `npm test`: 657/657 passing, with new must-block and must-allow tables and long inputs (many redirections, long digit and operator runs, recycled `printf` formats) that each finish within 1 s. Shell behaviour was checked with harmless `echo` markers: bash runs the piped or here-stringed text with `-`, `2>&1`, `>log`, `>|` and a recycled format; `sh`, `dash` and `zsh` expand `\n` in `echo` without `-e`, while `bash` doesn't; zsh still reads the pipe when the shell also has `< file`. The new cases were not run against the previous guard.
+
+**Changes from the sketch**
+- The checklist covers `\n` in `printf` and `echo -e`; `echo` without `-e` is covered too (found in review).
+- Piped text is checked even when the shell's stdin is also redirected from a file (`… | bash < file`): bash reads only the file, but zsh reads both.
+- Redirections are split in the parser, not only for the shell checks, so other rules also see `rm -rf />log`, `git push -f origin main>log` and `2>/dev/null rm -rf /`.
+
+**Known gaps** (apart from the first, from reading the code; not run)
+- A redirect on the producer or on a `cat`/`tee` stage is taken to mean nothing is piped, but zsh (multios) writes to both: `echo '…' > f | bash` runs the text in zsh and is allowed. This was already true before this step.
+- Other rules still read a redirection as an argument, so on `main`, `git push -f origin 2>&1` takes `2>&1` for the refspec and is allowed. This was already true before this step.
+- A script file that is stdin (`… | bash /dev/stdin`, `… | source /dev/stdin`) isn't followed, nor is text from a group or subshell (`{ echo '…'; } | bash`) or a heredoc passed through `cat`.
+- Only `\n` and `\\` are expanded: a tab, octal or hex escape isn't, and neither is `$'…\n…'` in a here-string or `-c` script.
+- A recycled `printf` format is expanded to about 100,000 characters at most; the arguments are still checked as text.

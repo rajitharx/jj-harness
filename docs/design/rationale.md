@@ -86,11 +86,10 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 
 Do the remaining steps in this order (checklists in [the roadmap](../ROADMAP.md)):
 
-1. `guard-redirects` (follow-up 9 below)
-2. `session-scope-gate` (follow-up 3)
-3. `monorepo-gaps` (follow-up 6)
-4. `escape-tracking` (follow-up 1)
-5. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
+1. `session-scope-gate` (follow-up 3)
+2. `monorepo-gaps` (follow-up 6)
+3. `escape-tracking` (follow-up 1)
+4. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
 
 The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
 
@@ -104,4 +103,4 @@ Follow-ups, from the ROADMAP known gaps (their numbers are kept because the comp
 6. **Monorepo gaps**: packages are found one or two levels down only, and not from workspace globs (`pnpm-workspace.yaml`, `workspaces`, Cargo or Go workspaces); the root's tool dependencies aren't inherited by packages (only lockfiles and tool configs are); and there is no per-package `tsc -b` for solution-style `tsconfig.json`.
 7. ~~**Second test runners**~~ Done: `harness-init` notes a `test` script that starts a runner other than the proposed one. A single runner whose config matches only some test files still goes unnoticed.
 8. **Plugin icon** (`ICON_MISSING`): waits until a public-directory submission is planned.
-9. **Guard redirects**: `bash -`, a redirect on a shell that reads a pipe (or before a here-string) and a literal `\n` in `printf` or `echo -e` text get past the piped-script check (see the `guards` known gaps).
+9. ~~**Guard redirects**~~ Done: `bash -`, redirects on a shell that reads a script and a literal `\n` in `printf` or `echo` text no longer get past the piped-script check. What still does is in the `guard-redirects` known gaps; the notable ones are zsh piping past a producer's redirect and `git push -f origin 2>&1` on `main`.

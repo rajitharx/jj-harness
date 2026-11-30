@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Fixed
+
+- `guard-bash` checks a script fed to a shell when the shell is given `-` (`echo '…' | bash -`) or has a redirect (`| sh 2>&1`, `| bash>log`, `| 2>/dev/null bash`, `bash 2>&1 <<< '…'`).
+- `guard-bash` reads a literal `\n` in `printf` or `echo` text fed to a shell as a new line (`echo` without `-e` too, since zsh and some `sh` expand it), and follows a `printf` format reused over its arguments.
+- `guard-bash` keeps a backslash inside double quotes where a shell would, and splits a redirect attached to a word (`rm -rf />log`) or placed before the command (`2>/dev/null rm -rf /`).
+
 ## [0.3.1] - 2026-11-28
 
 ### Added
