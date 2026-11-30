@@ -20,9 +20,13 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | guards | Close the cheapest guard gaps (`allowPaths`, stdin scripts, nested `.git`) | ✅ |
 | 0.3.0 | Release `stats`, `cap` and `guards`; fix stale README monorepo limitation | ✅ |
 | docker-tests | `harness-init` warns about .NET tests that need Docker | ✅ |
-| dogfood-monorepo | Dogfood the gate, agents and skills on a real monorepo | 🟡 |
+| dogfood-monorepo | Dogfood the gate, agents and skills on a real monorepo (finished last) | 🟡 |
 | second-runner | `harness-init` warns about a second JavaScript test runner | ✅ |
 | 0.3.1 | Release the two `init` warnings, with review follow-ups | ✅ |
+| roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
+| session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ⬜ |
+| monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ⬜ |
+| escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
 
 ## 0. Scaffold and design sketch ✅
 
@@ -137,6 +141,8 @@ Release 0.1.1: the PR #6 review's doc fixes and a visible Stop gate.
 
 ## dogfood-monorepo: gate, agents and skills on a real monorepo 🟡
 
+The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, so they cover the final code.
+
 - [x] `harness-init` dry run on a .NET and Node monorepo
 - [x] Format-on-edit and the Stop gate against real changes
 - [x] `harness:test-writer`, `/harness:review` (with `harness:reviewer`), `/harness:verify`, `/harness:stats`, `/harness:plan`, `/harness:handoff`
@@ -154,6 +160,38 @@ Release 0.1.1: the PR #6 review's doc fixes and a visible Stop gate.
 - [x] Linear `node --test` detection; no watching script suggested; a script's own `--test` ignored
 - [x] .NET: quoted or skipped file names, no absolute entries, the solution read only inside its directory
 - [x] Version, changelog and README
+
+## roadmap-plan: plan the remaining steps ✅
+
+- [x] A table row and a checklist for `session-scope-gate`, `monorepo-gaps` and `escape-tracking`; `dogfood-monorepo` marked to finish last
+- [x] README "Known limitations" matches the `guards` step; doubled comma in the hooks table fixed
+- [x] Rationale: the two open questions recorded as decided by default; the order of the next steps
+
+## session-scope-gate: check only the session's changes ⬜
+
+- [ ] `session-context` (SessionStart) saves a per-session snapshot of the dirty set and `HEAD` under `.harness/state/`, with enough per file to notice a later edit to an already dirty one
+- [ ] A later SessionStart in the same session (resume, compact) keeps the first snapshot
+- [ ] `verify-gate` checks only what changed since the snapshot: working-tree changes made in the session and files committed mid-session; untouched earlier uncommitted work is left out
+- [ ] Decide and test what counts when `HEAD` moves by a branch switch, pull, rebase or reset
+- [ ] A missing or unreadable snapshot falls back to today's behaviour (working tree vs `HEAD`) and never blocks by itself
+- [ ] The pass fingerprint accounts for the session's scope, so a mid-session commit can't be skipped as unchanged
+- [ ] Table-driven tests against temp git repos; README, CHANGELOG and rationale
+
+## monorepo-gaps: workspaces, root dependencies and solution tsconfig ⬜
+
+- [ ] Find packages from workspace globs: `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` and `go.work` (stdlib only), including packages deeper than the current layout reaches
+- [ ] Packages inherit the root's tool dependencies (e.g. eslint only in the root `devDependencies`), not just lockfiles and tool configs
+- [ ] Solution-style `tsconfig.json` (`references`): propose a typecheck that checks the referenced projects (such as `tsc -b`) without writing files into the tree, or say in `notes` why none is proposed
+- [ ] Table-driven fixtures, including single-stack and current monorepo layouts (no regression); README, CHANGELOG and rationale
+
+## escape-tracking: what got past the gate ⬜
+
+- [ ] Record enough at each gate pass to find the covered change later (today's fingerprint hashes paths, mtimes, sizes and commands, so it can't be matched to a commit)
+- [ ] Link later reverts and fix-up commits (`git log`) to the pass that covered the change
+- [ ] Link failing CI runs and review findings on the PR (`gh`) to the same pass
+- [ ] Network access stays out of the hooks; where `gh` runs, `network.hosts` in `plugin.json` and the privacy rules are updated to match
+- [ ] `stats` shows escapes beside coverage, says when a source couldn't be read, and still gives no single effectiveness percentage
+- [ ] Table-driven tests with stub `git` history and `gh` output; README, CHANGELOG and rationale
 
 ## Completion log
 
@@ -705,3 +743,17 @@ Release 0.1.1: the PR #6 review's doc fixes and a visible Stop gate.
 **Review round 1** (PR #17, one blocking)
 - `mocha --ui <name>` was read as watch mode; `--ui` now counts only for `vitest` and `playwright test`, and a following `false` switches a watch flag off.
 - Non-blocking, also fixed: more `node` options with values, `--watch-path` and `tsx watch`, `#` and `&` allowed in quoted .NET names, a note when a solution is passed over, and the README's expected warnings.
+
+### roadmap-plan: plan the remaining steps (2026-11-30)
+
+**Shipped**
+- Rows and unticked checklists for `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, to be done in that order, then the open `dogfood-monorepo` items.
+- README: the "Known limitations" lines about `echo '…' | bash` and `.env.example` now describe the `guards` behaviour; a doubled comma in the hooks table is gone.
+- Rationale: both open questions recorded as decided by default (made during an unattended run, reversible by the user), the order of the next steps, the plugin icon deferred, and no release tags without the user's go-ahead.
+
+**Verified:** `npm test`: 561/561 passing. The README statements were checked by calling `guardBash` and `guardPaths` directly: `echo`, `printf`, `cat`-piped and here-string scripts were blocked; the forms the README lists as getting past were allowed; `.env.example` was blocked by default and allowed with `allowPaths`, while `.env` stayed blocked.
+
+**Changes from the sketch:** docs only; no code, version or tag changes. `dogfood-monorepo` keeps its place in the table, with a note that it finishes last.
+
+**Known gaps**
+- The new checklists are plans: none of their behaviour is designed in detail or built yet.

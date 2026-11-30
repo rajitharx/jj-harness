@@ -131,7 +131,7 @@ All four events go through one entry point, `hooks/run.mjs <Event>`. It always e
 | PreToolUse (Bash) | `guard-bash` | Denies `rm -rf` on `/`, `~`, `.` and similar; force-push to or deletion of `main`/`master`; downloads piped into a shell; `DROP`/`TRUNCATE` sent to a database client; `mkfs`, `dd of=/dev/…`, `chmod -R /`, fork bombs; and your `blockedCommands`. The reason names a safer alternative. |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit) | `guard-paths` | Denies edits matching `protectedPaths`, including `**/` patterns outside the project such as `~/.ssh/id_ed25519`. |
 | PostToolUse (Edit, Write, MultiEdit) | `format-on-edit` | Runs `verify.format` on the edited file. Silent on success. |
-| Stop | `verify-gate` | If the tree differs from `HEAD`, runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none,, or `no checks ran` when every stage was skipped. A passing tree is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, or couldn't save its state), it shows you why. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. State lives in `.harness/state/`, which ignores itself in git. |
+| Stop | `verify-gate` | If the tree differs from `HEAD`, runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none, or `no checks ran` when every stage was skipped. A passing tree is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, or couldn't save its state), it shows you why. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. State lives in `.harness/state/`, which ignores itself in git. |
 
 ## Skills and agents
 
@@ -220,11 +220,11 @@ The log is local: it stays in `.harness/state/` (which ignores itself in git), i
 
 The full lists are the "Known gaps" of each step in [`docs/ROADMAP.md`](docs/ROADMAP.md#completion-log). The main ones:
 
-- The guards are pattern matching, not a sandbox. Variables, aliases, encoded commands, scripts written to a file and then run, and `echo '…' | bash` get past `guard-bash`.
+- The guards are pattern matching, not a sandbox. Variables (including `echo "$VAR" | bash`), aliases, encoded commands and scripts written to a file and then run get past `guard-bash`. Text piped into a shell is checked only when it comes from `echo` or `printf` (also through `cat` or `tee`), as is a here-string (`bash <<< '…'`); `cat file | bash`, `python -c … | sh`, `base64 -d | sh` and a shell given a long option with a value (`echo '…' | bash --rcfile x`) aren't.
 - "Changed files" means everything uncommitted, including work from before the session, so the gate can block on someone else's in-progress change. Work committed mid-turn isn't checked by the gate.
 - Related-test quality depends on the tool (see above). Rust has no related-test mode, so `harness-init` proposes no test command for it.
 - `harness-init` finds monorepo packages only in the root's subdirectories and in children of `apps/`, `packages/` and `services/`, not from workspace globs such as `pnpm-workspace.yaml`. Within one directory only the first stack with commands is proposed.
-- `.env.example` is protected by the defaults, and a project can't unprotect it.
+- `.env.example` is protected by the defaults (it matches `.env.*`). To let the agent edit it, list it in `allowPaths`.
 - Agent and skill behaviour can only be checked by use; the tests cover their structure. The reviewer's read-only rule is enforced by its tool list plus instructions (Bash can still write).
 - Quoting is POSIX-shell. Windows is untested.
 
