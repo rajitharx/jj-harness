@@ -11,7 +11,7 @@ The CLI lives in this plugin, two levels above this skill. You were told this sk
 node "<skill base dir>/../../bin/harness.mjs" stats
 ```
 
-Replace `<skill base dir>` with that absolute path.
+Replace `<skill base dir>` with that absolute path. Run it as one command, with nothing appended (no `;`, `&&`, pipe or `echo`): a compound command needs its own permission approval and may be refused.
 
 - With no flags it reports the most recent session that has a gate run (`--last`). `--session <id>` picks one session; `--since 7d` (or `24h`, or a date like `2026-11-20`) reports every session since then, with totals and one line per session; add `--json` only if the user asks for machine-readable output.
 - **Only when the user asks what got past the checks** (escapes, later reverts, CI failures, review findings), add `--escapes`: `node "<skill base dir>/../../bin/harness.mjs" stats --escapes`. It reads `git log`, and runs read-only `gh api` calls, which use the network and the user's GitHub sign-in. If they want no network, add `--offline` (git only). It looks over `--since`, else the last 30 days.

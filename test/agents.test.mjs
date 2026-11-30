@@ -72,6 +72,11 @@ test("reviewer is read-only: an explicit tools list with no editing tool", () =>
   for (const t of EDIT_TOOLS) assert.ok(!list.includes(t), `reviewer must not have ${t}`);
 });
 
+// Seen in live sessions: both agents wrapped commands in `cd … && cat` or a loop, which needed approval and was refused.
+test("both agents are told to keep each Bash call to one command", () => {
+  for (const name of ["reviewer", "test-writer"]) assert.match(String(readAgent(name)), /one command, with nothing appended/, name);
+});
+
 test("test-writer has an explicit tools list that can write tests and run them", () => {
   const list = tools(frontmatter(readAgent("test-writer")));
   for (const t of ["Read", "Edit", "Write", "Bash"]) assert.ok(list.includes(t), `test-writer needs ${t}`);

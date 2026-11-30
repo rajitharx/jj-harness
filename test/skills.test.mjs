@@ -67,6 +67,14 @@ test("skills that call the CLI reach it through their base directory", () => {
   assert.deepEqual([...new Set(invoked(read("harness-init")))].sort(), ["init"]);
 });
 
+// Seen in a live session: a model appended `; echo "exit $?"`, which needed its own approval and was refused.
+test("whatever runs the CLI is told to run it with nothing appended", () => {
+  const reviewer = readFileSync(fileURLToPath(new URL("../agents/reviewer.md", import.meta.url)), "utf8");
+  const callers = [...dirs.map((d) => [d, read(d)]), ["reviewer", reviewer]].filter(([, text]) => invoked(text).length);
+  assert.deepEqual(callers.map(([name]) => name).sort(), ["harness-init", "review", "reviewer", "ship", "stats", "verify"]);
+  for (const [name, text] of callers) assert.match(text, /nothing appended/, name);
+});
+
 test("ship lists every default protected path", () => {
   const ship = read("ship");
   const defaults = defaultConfig(mkdtempSync(join(tmpdir(), "harness-skills-"))).protectedPaths;

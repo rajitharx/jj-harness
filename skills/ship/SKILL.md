@@ -15,6 +15,8 @@ description: Commit the current work and open a pull request safely - refuses on
    node "<skill base dir>/../../bin/harness.mjs" verify --base <base branch>
    ```
 
+   Run it as one command, with nothing appended (no `;`, `&&`, pipe or `echo`): a compound command needs its own permission approval and may be refused.
+
    `--base` checks the branch's earlier commits as well as the uncommitted work you're about to commit. Without it, commits already on the branch would go unchecked. If it exits non-zero, stop and report the failing stage and its output exactly. Don't commit with failing checks. `verify: nothing ran` (exit 0) means no checks executed: tell the user so rather than calling it a pass. If the changed behaviour has no tests at all, tell the user and offer to run the `harness:test-writer` agent first.
 
 3. **Choose what to stage.** Show `git status --short`. Stage files by explicit path (`git add -- <path> ...`); never `git add -A`, `git add .` or `git commit -a`. Never stage a file that matches a protected path: the defaults are `.env`, `.env.*`, `**/.env`, `**/.env.*`, `**/*.pem`, `**/*.key`, `**/id_rsa*`, `**/id_ed25519*`, `.git/**` and `**/.git/**`, plus every pattern in `protectedPaths` in `.harness/config.json` (a path matching `allowPaths` there is exempt). If such a file is changed, leave it unstaged and tell the user. Ask before staging files that look unrelated to the change.

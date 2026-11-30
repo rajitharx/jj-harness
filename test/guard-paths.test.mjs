@@ -49,6 +49,8 @@ for (const [path, pattern] of MUST_BLOCK) {
     assert.ok(v.reason.includes(`"${pattern}"`), `reason names the pattern: ${v.reason}`);
     // Dogfood finding: without this, the agent told the user to drop .env from protectedPaths, which can't work.
     assert.match(v.reason, /can't remove the built-in patterns/);
+    assert.match(v.reason, /blocks the agent's file edits to secrets/);
+    assert.doesNotMatch(v.reason, /off-limits/, "only edits are blocked, so the reason mustn't claim more");
   });
 }
 

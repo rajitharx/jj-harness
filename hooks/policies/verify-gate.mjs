@@ -296,9 +296,9 @@ function blockReason(stage, result, config, attempt, { leftOut, headMoved }) {
   const head = [`Verify gate: the ${stage} stage failed; it ${why}.`];
   if (headMoved) {
     head.push(
-      "HEAD moved during this session, and every file that changed with it is checked: after a pull, merge, " +
-        "rebase, reset or branch switch that includes code you didn't write. If the failure is in such code, " +
-        "tell the user before editing it.",
+      "HEAD moved during this session, and every file that changed with it is checked. That includes your own " +
+        "commits; after a pull, merge, rebase, reset or branch switch it can also include code you didn't write. " +
+        "If the failure is in code you didn't write, tell the user before editing it.",
     );
   }
   if (leftOut.length) {
