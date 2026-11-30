@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_BYTES, contentKey, contentKeys, readPasses, recordPass } from "../lib/passes.mjs";
 import { git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
@@ -128,4 +128,37 @@ test("over the size limit the newest half is kept", () => {
   assert.equal(records.at(-1).session, "s1");
   assert.equal(records[0].session, `old-${Math.floor(total / 2)}`);
   assert.ok(statSync(FILE(root)).size < MAX_BYTES);
+});
+
+test("a file git can't read costs only itself, and is logged", { skip: process.getuid?.() === 0 && "root reads anything" }, () => {
+  const root = repo();
+  const paths = Array.from({ length: 50 }, (_, i) => `s/f${i}.ts`);
+  for (const p of paths) writeFile(root, p, `${p}\n`);
+  chmodSync(join(root, "s/f7.ts"), 0);
+  const logs = [];
+  const keys = contentKeys(root, paths, { log: (m) => logs.push(m) });
+  assert.deepEqual(paths.filter((p) => !keys.has(p)), ["s/f7.ts"]);
+  assert.deepEqual(logs, ["passes: 1 changed file(s) couldn't be hashed, so they can't be matched later"]);
+});
+
+test("nothing is hashed past the deadline", () => {
+  const root = repo();
+  const before = contentKeys(root, ["src/a.ts"], quiet);
+  const logs = [];
+  const log = (m) => logs.push(m);
+  const past = Date.now() - 1;
+  assert.equal(contentKeys(root, ["src/a.ts", "src/b.ts"], { log, deadline: past }).size, 0);
+  assert.equal(recordPass(root, { session: "s1", before, checked: ["src/a.ts"], stages: ["test"] }, { log, deadline: past }), false);
+  assert.deepEqual(readPasses(root), []);
+  assert.match(logs[0], /^passes: 2 changed file\(s\) couldn't be hashed/);
+  assert.equal(contentKeys(root, ["src/a.ts"], { log, deadline: Date.now() + 60_000 }).size, 1);
+});
+
+test("readPasses reports each line it skips", () => {
+  const root = repo();
+  record(root, ["src/a.ts"]);
+  appendFileSync(FILE(root), `{ half\n\n${JSON.stringify({ v: 2 })}\n`);
+  let skipped = 0;
+  assert.equal(readPasses(root, { onSkip: () => skipped++ }).length, 1);
+  assert.equal(skipped, 2);
 });

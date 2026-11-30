@@ -932,5 +932,15 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - Content changed after the pass (amend, conflict resolution, a squash merge with other edits to the file) doesn't match. Symlinks, files over 16 MB and files past 2,000 in one pass aren't recorded.
 - A command without a file filter counts every file in scope as checked, as coverage does.
 - Commits are never fetched; only `HEAD`'s newest 2,000 are scanned for reverts. A shallow clone's boundary commit can't be a target.
-- A busy repository reads as `partly checked` past 30 pull requests or 100 failed runs; there is no flag to raise the limits. GitHub Enterprise wasn't tried.
+- In a busy repository reviews read `partly checked` past 30 pull requests, and CI past 100 failed runs or when a failure's pull request isn't among those read; there is no flag to raise the limits. GitHub Enterprise wasn't tried.
 - The gate now runs `git hash-object` twice on each run with changes; its cost on a very large change set wasn't measured.
+
+**Review round 1** (PR #22, four blocking, all missing data read as a full answer)
+- **Shallow clone (blocking).** A cut inside the window makes the git source partial; it read `checked`, `none found`.
+- **No merge base (blocking).** With the base here but no merge base, the failing commit was compared with its own change and could read `linked`. It is now unavailable, as is a merge base found across a shallow cut.
+- **Unread pull request (blocking).** With the list full (or a record unreadable) a failing commit without a match is `pull-not-read` and CI partial. The commit's own change is used for a default-branch commit only when a local or remote-tracking branch of that name contains it. A branch whose pull requests don't contain the commit, or two that fit, are no longer matched.
+- **Lazy fetch (blocking).** The escape-tracking git calls set `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`, so a partial clone fetches nothing under either a current git or one that ignores the first.
+- Non-blocking, fixed: unreadable `gh` records make a source partial; one unreadable file costs only its own key (batches are halved, and it is logged); a review's files count each commented file once and all of them; unread line comments leave findings unmatched; the `--since` totals count events matched to unlisted sessions (and a double negative in that row is gone); runs are matched to branches by repository too; both hashing passes stop at the gate deadline; damaged pass records are counted; an unexpected `--escapes` error is no longer blamed on the records.
+- The SIGTERM test treats a zombie as dead on Linux, waits up to 20 s and names the surviving processes and their state. The zombie explanation of the earlier failure isn't proven.
+- Recorded, not changed: pass-record retention (about 15 passes of 2,000 files), the line a rotation can lose, and the README's CI and partial-clone limits.
+- Verified: `npm test` 992/992 (976 at the first push). The reviewer's scripts: the shallow cases read partial, the truncated list (`pull-not-read`) and the partial clone (object still absent after the scan) are fixed. Live against this repository, read-only: all sources `checked`, four failing commits (the three earlier and this PR's first push) with their pull requests.

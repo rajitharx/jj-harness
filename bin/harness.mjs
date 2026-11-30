@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_PATH, ConfigError, PROGRESS_PATH, defaultConfig, loadConfig, stageEntries, validateConfig } from "../lib/config.mjs";
 import { detectProject } from "../lib/detect.mjs";
-import { DEFAULT_DAYS, findEscapes } from "../lib/escapes.mjs";
+import { DEFAULT_DAYS, PassRecordsError, findEscapes } from "../lib/escapes.mjs";
 import { BaseRefError, changedFiles, trackedFiles } from "../lib/git.mjs";
 import { readMetrics } from "../lib/metrics.mjs";
 import { buildReport, parseSince, renderReport, withEscapes } from "../lib/stats.mjs";
@@ -349,8 +349,9 @@ async function stats(flags, { cwd, out, err, options = {} }) {
       const from = since ?? new Date(now.getTime() - DEFAULT_DAYS * 86_400_000);
       report = withEscapes(report, findEscapes(root, { since: from, now, offline: flags.has("--offline") }));
     } catch (e) {
-      // Only the pass records: a git or gh failure is part of the report.
-      err(`stats: could not read the pass records in ${root}/.harness/state (${String(e?.message ?? e).split("\n")[0]})\n`);
+      // A git or gh failure is part of the report, so this is the records or a fault here.
+      const what = e instanceof PassRecordsError ? `could not read the pass records in ${root}/.harness/state` : "--escapes failed";
+      err(`stats: ${what} (${String(e?.message ?? e).split("\n")[0]})\n`);
       return 2;
     }
   }

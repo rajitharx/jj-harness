@@ -115,7 +115,7 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
   const notRun = [];
   // For the pass record: what the files held before any check read them, and
   // which of them a passing stage covered.
-  const before = contentKeys(config.root, files, { log });
+  const before = contentKeys(config.root, files, { log, deadline });
   const checked = new Set();
   const passed = [];
   for (const stage of stages) {
@@ -176,7 +176,7 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
   delete state.attempts[session];
   writeState(config.root, state, log);
   const ran = passed.length > 0;
-  if (ran) recordPass(config.root, { session: input.session_id, before, checked: [...checked], stages: passed }, { log });
+  if (ran) recordPass(config.root, { session: input.session_id, before, checked: [...checked], stages: passed }, { log, deadline });
   return { ...tell(passNotice(done)), metrics: metrics(ran ? "pass" : "nothing-ran", state.fingerprint ?? startFingerprint) };
 }
 

@@ -498,8 +498,9 @@ test("stats --escapes: git and gh are read, and the window follows --since", asy
   try {
     const r = await cli(root, "stats", "--escapes");
     assert.deepEqual([r.code, r.stderr], [0, ""]);
-    assert.match(r.stdout, /^escapes {17}unknown: this session has no pass record to link to · CI failures not checked · review findings not checked$/m);
-    assert.match(r.stdout, /^reverts and fix-ups {5}1 found: 1 not linked$/m);
+    // The named commit isn't here, so git's part is incomplete too.
+    assert.match(r.stdout, /^escapes {17}unknown: this session has no pass record to link to · reverts and fix-ups partly checked · CI failures not checked · review findings not checked$/m);
+    assert.match(r.stdout, /^reverts and fix-ups {5}1 found: 1 not linked; partly checked: 1 event couldn't be compared \(the events list says why\)$/m);
     assert.match(r.stdout, /^CI failures {13}not checked \(gh is not signed in\)$/m);
     assert.equal(stub.calls().length, 1);
 

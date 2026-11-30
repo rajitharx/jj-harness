@@ -2,9 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { findEscapes, LIMITS } from "../lib/escapes.mjs";
 import { LIMITS as GITHUB_LIMITS } from "../lib/github.mjs";
 import { contentKeys, recordPass } from "../lib/passes.mjs";
@@ -91,7 +91,7 @@ test("a revert is linked to the pass that checked the reverted content", () => {
     },
   ]);
   assert.deepEqual(result.sources.git, { state: "checked" });
-  assert.deepEqual(result.passRecords, { count: 1, since: "2026-11-10T10:00:00.000Z", bySession: { s1: 1 } });
+  assert.deepEqual(result.passRecords, { count: 1, since: "2026-11-10T10:00:00.000Z", bySession: { s1: 1 }, skipped: 0 });
 });
 
 test("squash merge, rebase and amend: content is matched, not commit ids", () => {
@@ -306,7 +306,101 @@ test("history that can't be read: not a repository, an unborn HEAD, a shallow cl
   const shallow = mkdtempSync(join(tmpdir(), "harness-shallow-"));
   git(shallow, "clone", "-q", "--depth", "2", `file://${root}`, "c");
   // The target is the boundary commit: without its parent, its change is unknown.
-  assert.deepEqual(scan(join(shallow, "c")).events.map(brief), [unlinked("revert", "target-not-found")]);
+  const cut = scan(join(shallow, "c"));
+  assert.deepEqual(cut.events.map(brief), [unlinked("revert", "target-not-found")]);
+  assert.equal(cut.sources.git.state, "partial");
+});
+
+/** A shallow clone of `root`'s checked-out branch, `depth` commits deep, with its pass records. */
+function shallowClone(root, depth, ...args) {
+  const dir = mkdtempSync(join(tmpdir(), "harness-shallow-"));
+  git(dir, "clone", "-q", "--depth", String(depth), ...args, `file://${root}`, "c");
+  const clone = join(dir, "c");
+  if (existsSync(join(root, ".harness"))) cpSync(join(root, ".harness"), join(clone, ".harness"), { recursive: true });
+  return clone;
+}
+
+test("a shallow clone cut inside the window is partly checked, never 'none found'", () => {
+  const root = repo();
+  const target = checkedChange(root);
+  at(root, day(20), "revert", "--no-edit", target);
+  commit(root, day(21), "chore: later");
+  assert.deepEqual(scan(root).events.map(brief), [linked("revert")]);
+
+  const clone = shallowClone(root, 1);
+  const result = scan(clone);
+  assert.deepEqual(result.events, []);
+  assert.deepEqual(result.sources.git, { state: "partial", reason: "a shallow clone: its history is cut inside the window" });
+  const text = renderReport(withEscapes(buildReport([], { scope: "last" }), result));
+  assert.match(text, /^reverts and fix-ups {5}none found; partly checked: a shallow clone/m);
+
+  // A project in a subdirectory of the clone sees the cut too.
+  mkdirSync(join(clone, "src"), { recursive: true });
+  assert.equal(scan(join(clone, "src")).sources.git.state, "partial");
+
+  // Cut before the window: everything in it is here.
+  assert.deepEqual(scan(clone, { since: new Date(day(22)) }).sources.git, { state: "checked" });
+});
+
+test("a fix-up isn't called unique when not all history was read", () => {
+  const root = repo();
+  commit(root, "2026-10-01T00:00:00Z", "feat: old");
+  commit(root, day(20), "fixup! feat: nothing", { "src/a.ts": "a1\n" });
+  const clone = shallowClone(root, 2);
+  assert.deepEqual(scan(clone).sources.git, {
+    state: "partial",
+    reason: "not all history was read, so another commit may share a fix-up's subject; 1 event couldn't be compared (the events list says why)",
+  });
+});
+
+test("a partial clone is read as it is: nothing is fetched, whatever git's version", () => {
+  const origin = repo();
+  git(origin, "config", "uploadpack.allowFilter", "true");
+  git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  const clone = () => {
+    const dir = mkdtempSync(join(tmpdir(), "harness-partial-"));
+    git(dir, "clone", "-q", "--filter=blob:none", `file://${origin}`, "c");
+    return join(dir, "c");
+  };
+  const clones = [clone(), clone(), clone()];
+  // A commit made after the clones: only the remote has it.
+  git(origin, "checkout", "-q", "-b", "later");
+  const only = commit(origin, day(6), "remote only", { "src/a.ts": "remote\n" });
+  const here = (root) => {
+    try {
+      execFileSync("git", ["cat-file", "-e", only], { cwd: root, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }, stdio: "pipe" });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const root of clones) commit(root, day(20), `x\n\nThis reverts commit ${only}.`);
+
+  // A git too old to know GIT_NO_LAZY_FETCH, stood in for by one that never sees it.
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const old = mkdtempSync(join(tmpdir(), "harness-oldgit-"));
+  writeFileSync(join(old, "git"), `#!/bin/sh\nunset GIT_NO_LAZY_FETCH\nexec '${real}' "$@"\n`);
+  chmodSync(join(old, "git"), 0o755);
+
+  const [current, older, control] = clones;
+  const expect = (root, name) => {
+    const result = scan(root);
+    assert.deepEqual(result.events.map(brief), [unlinked("revert", "target-not-found")], name);
+    assert.equal(result.sources.git.state, "partial", name);
+    assert.equal(here(root), false, `${name}: not fetched`);
+  };
+  expect(current, "this git");
+  const path = process.env.PATH;
+  process.env.PATH = `${old}${delimiter}${path}`;
+  try {
+    expect(older, "an older git");
+  } finally {
+    process.env.PATH = path;
+  }
+  // The control: unrestricted, asking for the commit does fetch it, so the checks above mean something.
+  assert.equal(here(control), false);
+  git(control, "rev-parse", "--verify", "--quiet", `${only}^{commit}`);
+  assert.equal(here(control), true, "this setup does fetch lazily when allowed");
 });
 
 test("bounded: too many commits or events make the source partial", () => {
@@ -352,30 +446,180 @@ test("a failed CI run is matched through what the commit's branch changed", () =
       pr: 7,
     },
     {
-      name: "a branch name two pull requests share isn't guessed: the commit alone",
-      pulls: [pull(7, { head: f.squash, base: f.base, ref: "feat" }), pull(8, { head: f.squash, base: f.base, ref: "feat" })],
+      name: "a branch whose pull requests don't contain the commit isn't guessed",
+      pulls: [pull(7, { head: f.squash, base: f.base, ref: "feat" })],
       runs: [run(f.tip, { branch: "feat" })],
-      expected: partly("ci-failure", 1, 2),
+      expected: unlinked("ci-failure", "pull-unknown"),
     },
     {
-      name: "a fork's branch name isn't ours",
-      pulls: [pull(7, { head: f.squash, base: f.base, ref: "feat", fork: true })],
-      runs: [run(f.tip, { branch: "feat" })],
-      expected: partly("ci-failure", 1, 2),
+      name: "two pull requests from the branch contain it",
+      pulls: [pull(7, { head: f.tip, base: f.base, ref: "feat" }), pull(8, { head: f.tip, base: f.base, ref: "feat" })],
+      runs: [run(f.first, { branch: "feat" })],
+      expected: { ...unlinked("ci-failure", "several-pulls"), status: "ambiguous" },
+    },
+    {
+      name: "two pull requests have it as their head",
+      pulls: [pull(7, { head: f.tip, base: f.base }), pull(8, { head: f.tip, base: f.base })],
+      runs: [run(f.tip)],
+      expected: { ...unlinked("ci-failure", "several-pulls"), status: "ambiguous" },
+    },
+    {
+      name: "a fork's run on a branch of the same name isn't this repository's pull request",
+      pulls: [pull(7, { head: f.tip, base: f.base, ref: "feat" })],
+      runs: [run(f.first, { branch: "feat", repo: "someone/fork" })],
+      expected: linked("ci-failure"),
+    },
+    {
+      name: "nor is this repository's run a fork's pull request",
+      pulls: [pull(7, { head: f.tip, base: f.base, ref: "feat", fork: true })],
+      runs: [run(f.first, { branch: "feat" })],
+      expected: linked("ci-failure"),
+    },
+    {
+      name: "a fork's run belongs to the fork's pull request",
+      pulls: [pull(7, { head: f.tip, base: f.base, ref: "feat", fork: true })],
+      runs: [run(f.first, { branch: "feat", repo: "someone/fork" })],
+      expected: linked("ci-failure"),
+      pr: 7,
+    },
+    {
+      name: "a commit the base already has isn't a later pull request's from the same branch",
+      pulls: [pull(7, { head: f.tip, base: f.first, ref: "feat" })],
+      runs: [run(f.base, { branch: "feat" })],
+      expected: unlinked("ci-failure", "no-match", 3),
     },
     { name: "a push to main: the squash commit's own change", pulls: [], runs: [run(f.squash)], expected: partly("ci-failure", 2, 3) },
     { name: "two runs of one commit are one event, from the first", pulls: [], runs: [run(f.first, { at: day(26) }), run(f.first, { at: day(25) })], expected: linked("ci-failure") },
-    { name: "a commit this clone doesn't have", pulls: [], runs: [run("c".repeat(40))], expected: unlinked("ci-failure", "commit-unavailable") },
-    { name: "a base this clone doesn't have", pulls: [pull(7, { head: f.tip, base: "d".repeat(40) })], runs: [run(f.tip)], expected: unlinked("ci-failure", "commit-unavailable"), pr: 7 },
+    { name: "a commit this clone doesn't have", pulls: [], runs: [run("c".repeat(40))], expected: unlinked("ci-failure", "commit-unavailable"), unread: true },
+    {
+      name: "a base this clone doesn't have",
+      pulls: [pull(7, { head: f.tip, base: "d".repeat(40) })],
+      runs: [run(f.tip)],
+      expected: unlinked("ci-failure", "commit-unavailable"),
+      pr: 7,
+      unread: true,
+    },
     { name: "failed before the pass was made", pulls: [], runs: [run(f.first, { at: day(9) })], expected: unlinked("ci-failure", "passed-after", 1) },
   ];
-  for (const { name, pulls, runs, expected, pr } of cases) {
+  for (const { name, pulls, runs, expected, pr, unread = expected.reason === "pull-unknown" } of cases) {
     const result = online(f.root, [pullsRoute(pulls), runsRoute(runs), { match: "/reviews", body: [] }]);
     const ci = result.events.filter((e) => e.source === "ci");
     assert.deepEqual(ci.map(brief), [expected], name);
     assert.equal(ci[0].pr, pr, name);
-    assert.deepEqual(result.sources.ci, { state: "checked" }, name);
+    assert.equal(result.sources.ci.state, unread ? "partial" : "checked", name);
   }
+});
+
+/** A branch of two commits, only the second checked, and the branch's pull request. */
+function halfCheckedBranch() {
+  const root = repo();
+  const base = head(root);
+  git(root, "checkout", "-q", "-b", "feat");
+  commit(root, day(9), "one", { "src/a.ts": "a1 unchecked\n" });
+  commit(root, day(9, "11:00"), "mid");
+  writeFile(root, "src/b.ts", "b1\n");
+  pass(root, day(11), ["src/b.ts"]);
+  const tip = commit(root, day(11, "11:00"), "two");
+  return { root, base, tip };
+}
+const runRoutes = (pulls, runs) => [pullsRoute(pulls), runsRoute(runs), { match: "/reviews", body: [] }];
+
+test("without a merge base a branch failure isn't compared with the head commit alone", () => {
+  const f = halfCheckedBranch();
+  git(f.root, "checkout", "-q", "main");
+  const base = commit(f.root, day(11), "main moves", { "other.txt": "o\n" });
+  const routes = runRoutes([pull(7, { head: f.tip, base })], [run(f.tip, { branch: "feat" })]);
+  assert.deepEqual(online(f.root, routes).events.map(brief), [partly("ci-failure", 1, 2)], "the full clone");
+
+  // The branch two commits deep, and the base's tip fetched on its own: both are here, what joins them isn't.
+  git(f.root, "checkout", "-q", "feat");
+  const clone = shallowClone(f.root, 2, "--branch", "feat");
+  git(clone, "fetch", "-q", "--depth", "2", "origin", "main");
+  const result = online(clone, routes);
+  assert.deepEqual(result.events.map(brief), [unlinked("ci-failure", "commit-unavailable")]);
+  assert.equal(result.sources.ci.state, "partial");
+});
+
+test("a merge base found across a shallow cut isn't trusted", () => {
+  const f = halfCheckedBranch();
+  git(f.root, "checkout", "-q", "-b", "side", f.base);
+  const side = commit(f.root, day(8), "side", { "side.txt": "s\n" });
+  git(f.root, "checkout", "-q", "feat");
+  const tip = at(f.root, day(12), "merge", "-q", "--no-ff", "--no-edit", "side");
+  const routes = runRoutes([pull(7, { head: tip, base: f.base })], [run(tip, { branch: "feat" })]);
+  assert.equal(online(f.root, routes).events[0].status, "partial");
+  // History cut at the side branch: git still finds the base, through the other parent.
+  writeFileSync(join(f.root, ".git", "shallow"), `${side}\n`);
+  assert.deepEqual(online(f.root, routes).events.map(brief), [unlinked("ci-failure", "commit-unavailable")]);
+});
+
+test("a failing commit whose pull request wasn't read is not matched on its own change", () => {
+  const f = halfCheckedBranch();
+  const mine = pull(7, { head: f.tip, base: f.base, ref: "feat" });
+  const other = pull(8, { head: f.base, base: f.base, updated: "2026-10-01T00:00:00Z" });
+  const runs = [run(f.tip, { branch: "feat" })];
+  assert.deepEqual(online(f.root, runRoutes([other, mine], runs)).events.map(brief), [partly("ci-failure", 1, 2)]);
+  const cases = [
+    { name: "the list was full", pulls: [other, mine], limits: { ...GITHUB_LIMITS, pulls: 1 } },
+    { name: "its record couldn't be read", pulls: [other, { ...mine, head: null }] },
+  ];
+  for (const { name, pulls, limits } of cases) {
+    const result = online(f.root, runRoutes(pulls, runs), limits ? { githubLimits: limits } : {});
+    assert.deepEqual(result.events.map(brief), [unlinked("ci-failure", "pull-not-read")], name);
+    assert.equal(result.sources.ci.state, "partial", name);
+  }
+  // Calling the branch "main" isn't enough: the local main doesn't have the commit.
+  const named = online(f.root, runRoutes([other, mine], [run(f.tip)]), { githubLimits: { ...GITHUB_LIMITS, pulls: 1 } });
+  assert.deepEqual(named.events.map(brief), [unlinked("ci-failure", "pull-not-read")]);
+});
+
+test("a failure on the default branch, of a commit it has, is that commit's own change", () => {
+  const root = repo();
+  const base = head(root);
+  writeFile(root, "src/a.ts", "a1\n");
+  pass(root, day(10), ["src/a.ts"]);
+  commit(root, day(10, "11:00"), "one");
+  writeFile(root, "src/b.ts", "b1\n");
+  pass(root, day(11), ["src/b.ts"]);
+  const second = commit(root, day(11, "11:00"), "two");
+  const tip = commit(root, day(12), "three", { "other.txt": "o\n" });
+  const release = pull(7, { head: tip, base, ref: "main" });
+  const unread = pull(8, { head: base, base, updated: "2026-10-01T00:00:00Z" });
+  const cases = [
+    { name: "an older commit isn't a release pull request's", pulls: [release] },
+    { name: "with the pull request list full", pulls: [unread, release], limits: { ...GITHUB_LIMITS, pulls: 1 } },
+  ];
+  for (const { name, pulls, limits } of cases) {
+    const result = online(root, runRoutes(pulls, [run(second)]), limits ? { githubLimits: limits } : {});
+    assert.deepEqual(result.events.map(brief), [linked("ci-failure")], name);
+    assert.deepEqual([result.events[0].pr, result.sources.ci], [undefined, { state: "checked" }], name);
+  }
+  // A remote-tracking main counts as the branch too.
+  git(root, "update-ref", "refs/remotes/upstream/main", second);
+  git(root, "checkout", "-q", "-b", "work");
+  git(root, "branch", "-q", "-D", "main");
+  const tracked = online(root, runRoutes([unread, release], [run(second)]), { githubLimits: { ...GITHUB_LIMITS, pulls: 1 } });
+  assert.deepEqual(tracked.events.map(brief), [linked("ci-failure")]);
+});
+
+test("records GitHub returns in another shape make the source partly checked", () => {
+  const f = halfCheckedBranch();
+  const bad = online(f.root, [pullsRoute([{ nope: 1 }]), { match: "/actions/runs", body: { workflow_runs: [{ headSha: "x" }, 5] } }]);
+  assert.deepEqual(bad.sources.ci, {
+    state: "partial",
+    reason: "2 failed run records from GitHub couldn't be read; 1 pull request record from GitHub couldn't be read",
+  });
+  assert.deepEqual(bad.sources.reviews, { state: "partial", reason: "1 pull request record from GitHub couldn't be read" });
+
+  const pulls = pullsRoute([pull(7, { head: f.tip, base: f.base })]);
+  const odd = online(f.root, [pulls, runsRoute([]), reviewsRoute(7, [{ id: 1, state: "NEW_STATE" }, review(2, "PENDING", f.tip, null), review(3, "COMMENTED", f.tip)]), commentsRoute(7, [{ body: "x" }])]);
+  assert.deepEqual(odd.sources.reviews, {
+    state: "partial",
+    reason: "1 review record from GitHub couldn't be read; 1 line comment record from GitHub couldn't be read",
+  });
+  // A pending review is simply left out.
+  const pending = online(f.root, [pulls, runsRoute([]), reviewsRoute(7, [review(2, "PENDING", f.tip, null)])]);
+  assert.deepEqual(pending.sources.reviews, { state: "checked" });
 });
 
 test("reviews: change requests and line comments are findings; other reviews are only counted", () => {
@@ -387,6 +631,18 @@ test("reviews: change requests and line comments are findings; other reviews are
       reviews: [review(1, "COMMENTED", f.tip)],
       comments: [comment(1, "src/a.ts", f.tip), comment(1, "src/a.ts", f.tip)],
       expected: [linked("review")],
+    },
+    {
+      name: "one file commented at two commits is one file, matched when each version was checked",
+      reviews: [review(1, "COMMENTED", f.tip)],
+      comments: [comment(1, "src/a.ts", f.first), comment(1, "src/a.ts", f.tip)],
+      expected: [linked("review")],
+    },
+    {
+      name: "a commented file the change doesn't leave content in still counts",
+      reviews: [review(1, "COMMENTED", f.tip)],
+      comments: [comment(1, "src/a.ts", f.first), comment(1, "src/b.ts", f.first)],
+      expected: [partly("review", 1, 2)],
     },
     {
       name: "a comment on a file no pass checked",
@@ -405,6 +661,7 @@ test("reviews: change requests and line comments are findings; other reviews are
       reviews: [review(1, "COMMENTED", f.tip)],
       comments: [comment(1, "src/a.ts", f.tip), comment(1, "src/b.ts", "c".repeat(40))],
       expected: [unlinked("review", "commit-unavailable")],
+      state: "partial",
     },
     { name: "a summary only", reviews: [review(1, "COMMENTED", f.tip)], expected: [], unidentified: 1 },
     { name: "replies only", reviews: [review(1, "COMMENTED", f.tip)], comments: [comment(1, "src/a.ts", f.tip, 99)], expected: [] },
@@ -413,11 +670,11 @@ test("reviews: change requests and line comments are findings; other reviews are
     { name: "pending", reviews: [review(1, "PENDING", f.tip)], expected: [] },
     { name: "before the window", reviews: [review(1, "CHANGES_REQUESTED", f.tip, "2026-10-01T00:00:00Z")], expected: [] },
   ];
-  for (const { name, reviews, comments = [], expected, unidentified = 0 } of cases) {
+  for (const { name, reviews, comments = [], expected, unidentified = 0, state = "checked" } of cases) {
     const result = online(f.root, [pullsRoute([pull(7, { head: f.tip, base: f.base })]), runsRoute([]), reviewsRoute(7, reviews), commentsRoute(7, comments)]);
     assert.deepEqual(result.events.map(brief), expected, name);
     assert.equal(result.unidentified.reviews, unidentified, name);
-    assert.deepEqual(result.sources.reviews, { state: "checked" }, name);
+    assert.equal(result.sources.reviews.state, state, name);
     for (const e of result.events) assert.equal(e.pr, 7, name);
     assert.doesNotMatch(JSON.stringify(result.events), /SECRET|src\/|README/, name);
   }
@@ -437,8 +694,54 @@ test("a review comment's path is repository-relative, whatever the project root"
     reviewsRoute(7, [review(1, "COMMENTED", tip)]),
     commentsRoute(7, paths.map((p) => comment(1, p, tip))),
   ];
-  assert.deepEqual(online(app, routes(["app/src/a.ts", "other/x.ts"])).events.map(brief), [linked("review")]);
-  assert.deepEqual(online(app, routes(["other/x.ts"])).events.map(brief), [unlinked("review", "no-content")]);
+  assert.deepEqual(online(app, routes(["app/src/a.ts"])).events.map(brief), [linked("review")]);
+  assert.deepEqual(online(app, routes(["app/src/a.ts", "other/x.ts"])).events.map(brief), [partly("review", 1, 2)]);
+  assert.deepEqual(online(app, routes(["other/x.ts"])).events.map(brief), [unlinked("review", "no-content", 1)]);
+});
+
+test("one file with two versions, only one checked, is not matched", () => {
+  const root = repo();
+  const base = head(root);
+  git(root, "checkout", "-q", "-b", "feat");
+  writeFile(root, "src/a.ts", "a1\n");
+  pass(root, day(10), ["src/a.ts"]);
+  const one = commit(root, day(10, "11:00"), "one");
+  const two = commit(root, day(11, "11:00"), "two", { "src/a.ts": "a2\n" });
+  const result = online(root, [
+    pullsRoute([pull(7, { head: two, base })]),
+    runsRoute([]),
+    reviewsRoute(7, [review(1, "COMMENTED", two)]),
+    commentsRoute(7, [comment(1, "src/a.ts", one), comment(1, "src/a.ts", two)]),
+  ]);
+  assert.deepEqual(result.events.map(brief), [unlinked("review", "no-match", 1)]);
+});
+
+test("with line comments unread, no review is narrowed, widened or called summary-only", () => {
+  const f = pullFixture();
+  const routes = [
+    pullsRoute([pull(7, { head: f.tip, base: f.base })]),
+    runsRoute([]),
+    reviewsRoute(7, [review(1, "CHANGES_REQUESTED", f.tip), review(2, "COMMENTED", f.tip), review(3, "COMMENTED", f.tip)]),
+    commentsRoute(7, [comment(3, "src/a.ts", f.tip), comment(3, "src/b.ts", f.tip)]),
+  ];
+  const result = online(f.root, routes, { githubLimits: { ...GITHUB_LIMITS, page: 3 } });
+  assert.equal(result.events.length, 2, "full control: both findings, narrowed or whole");
+  const cut = online(f.root, [...routes.slice(0, 3), commentsRoute(7, [comment(3, "src/a.ts", f.tip), comment(3, "src/b.ts", f.tip), comment(3, "src/b.ts", f.tip)])], {
+    githubLimits: { ...GITHUB_LIMITS, page: 3 },
+  });
+  assert.deepEqual(cut.events.map(brief), [unlinked("review", "comments-not-read"), unlinked("review", "comments-not-read")]);
+  assert.equal(cut.unidentified.reviews, 0);
+  assert.equal(cut.sources.reviews.state, "partial");
+});
+
+test("damaged pass records are counted, and shown as partly read", () => {
+  const root = repo();
+  checkedChange(root);
+  appendFileSync(join(root, ".harness/state/passes.jsonl"), "{ half a li\n{\"v\":9}\n");
+  const result = scan(root);
+  assert.equal(result.passRecords.skipped, 2);
+  const text = renderReport(withEscapes(buildReport([], { scope: "last" }), result));
+  assert.match(text, /^pass records {12}1, the oldest from 2026-11-10; 2 unreadable lines skipped$/m);
 });
 
 test("gh is only asked to GET, without prompts or debug output", () => {
@@ -510,7 +813,7 @@ test("one source can fail while the others are read, and the result says which p
       name: "the pull request list fails",
       routes: [notFound("/pulls\\?"), runsRoute([run(f.squash)])],
       sources: {
-        ci: { state: "partial", reason: "pull requests not read (not found on GitHub, or no access), so each failing commit is compared with its parent only" },
+        ci: { state: "partial", reason: "pull requests not read (not found on GitHub, or no access); 1 event couldn't be compared (the events list says why)" },
         reviews: { state: "not-checked", reason: "not found on GitHub, or no access" },
       },
     },
@@ -542,7 +845,9 @@ test("bounded: a full page is partial, and time limits stop the calls", () => {
   assert.deepEqual(full.sources.ci, { state: "partial", reason: "only the newest 1 failed runs were read" });
   assert.deepEqual(full.sources.reviews, {
     state: "partial",
-    reason: "only the 1 most recently updated pull requests were read; only the first 1 reviews of a pull request were read; only the newest 1 line comments of a pull request were read",
+    reason:
+      "only the 1 most recently updated pull requests were read; only the first 1 reviews of a pull request were read; " +
+      "only the newest 1 line comments of a pull request were read; 1 event couldn't be compared (the events list says why)",
   });
 
   const slow = online(f.root, [{ match: ".", body: [], sleepMs: 5000 }], { githubLimits: { ...GITHUB_LIMITS, callMs: 200 } });
@@ -567,6 +872,7 @@ test("untrusted data: malformed records are dropped, and nothing written by othe
     ["ci", f.tip, "partial"],
     ["reviews", null, "unlinked"],
   ]);
+  for (const source of ["ci", "reviews"]) assert.equal(result.sources[source].state, "partial", source);
   const text = renderReport(withEscapes(buildReport([], { scope: "last" }), result));
   assert.doesNotMatch(`${text}${JSON.stringify(result)}`, /\u001b|owned|upload-pack/);
 });

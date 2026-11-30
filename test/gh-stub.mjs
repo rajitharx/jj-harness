@@ -49,9 +49,15 @@ export const pull = (number, { head, base, ref = `branch-${number}`, updated = "
   number,
   updated_at: updated,
   head: { sha: head, ref, repo: { full_name: fork ? "someone/fork" : "o/r" } },
-  base: { sha: base, ref: "main", repo: { full_name: "o/r" } },
+  base: { sha: base, ref: "main", repo: { full_name: "o/r", default_branch: "main" } },
 });
-export const run = (head, { at = "2026-11-25T00:00:00Z", branch = "main" } = {}) => ({ head_sha: head, head_branch: branch, updated_at: at, conclusion: "failure" });
+export const run = (head, { at = "2026-11-25T00:00:00Z", branch = "main", repo = "o/r" } = {}) => ({
+  head_sha: head,
+  head_branch: branch,
+  head_repository: { full_name: repo },
+  updated_at: at,
+  conclusion: "failure",
+});
 export const review = (id, state, commit, at = "2026-11-25T00:00:00Z") => ({ id, state, commit_id: commit, submitted_at: at, body: "SECRET REVIEW TEXT" });
 export const comment = (reviewId, path, commit, replyTo) => ({
   pull_request_review_id: reviewId,

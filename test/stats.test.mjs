@@ -314,7 +314,7 @@ const found = (fields) => ({
 const escapesOf = ({ events = [], sources = CHECKED, records = { "3f2a9c1e-aaaa": 2 }, unidentified = {} } = {}) => ({
   since: "2026-10-31T00:00:00.000Z",
   until: "2026-11-30T00:00:00.000Z",
-  passRecords: { count: Object.values(records).reduce((a, b) => a + b, 0), since: Object.keys(records).length ? "2026-11-22T07:41:00.000Z" : null, bySession: records },
+  passRecords: { count: Object.values(records).reduce((a, b) => a + b, 0), since: Object.keys(records).length ? "2026-11-22T07:41:00.000Z" : null, skipped: 0, bySession: records },
   sources,
   events,
   unidentified: { reverts: 0, fixCommits: 0, reviews: 0, ...unidentified },
@@ -403,4 +403,24 @@ test("--since shows escapes in the totals and on each session line", () => {
   assert.match(text, /^escapes {17}1 linked \(revert 1\)$/m);
   assert.match(text, /^ {2}3f2a9c1e….*caught 0 · escapes 1 linked \(revert 1\)$/m);
   assert.match(text, /^ {2}unrecord….*· escapes unknown: this session has no pass record to link to$/m);
+});
+
+test("--since totals don't say 'none linked' while the events list shows another session's link", () => {
+  const events = [found({ passes: [{ session: "older", ts: "2026-11-02T07:41:00.000Z", stages: ["test"] }] })];
+  const cases = [
+    ["the listed session has records", { "3f2a9c1e-aaaa": 1, older: 1 }, "none linked to a listed session · 1 matched only to sessions not listed"],
+    ["it has none", { older: 1 }, "unknown: no listed session has a pass record to link to · 1 matched only to sessions not listed"],
+  ];
+  for (const [name, records, expected] of cases) {
+    reset();
+    const report = withEscapes(buildReport([gate("pass", 2, [stage("lint", "pass", 2)])], { scope: "since" }), escapesOf({ events, records }));
+    assert.equal(row(renderReport(report)), expected, name);
+    assert.equal(report.totals.escapes.otherSessions, 1, name);
+  }
+});
+
+test("unreadable pass records are said beside the session's count", () => {
+  const escapes = escapesOf();
+  escapes.passRecords.skipped = 1;
+  assert.equal(row(renderReport(withEscapes(oneSession(), escapes))), "none linked · pass records partly read");
 });
