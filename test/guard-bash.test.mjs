@@ -180,6 +180,35 @@ const MUST_BLOCK = [
   "printf '%b' 'true\\nrm -rf /' | bash",
   "bash <<< \"$(echo hi)\" ; echo 'true\\nrm -rf /' | cat | bash 2>&1",
   "echo 'true \\\\; rm -rf /' | bash",
+  // the push rules don't read a redirection as a remote or branch
+  "git push -f origin main 2>&1",
+  "git push -f origin main > log",
+  "git -C dir>x push -f origin main",
+  "git >x push -f origin main",
+  "git push -f origin >! main",
+  "git push origin --delete main>log",
+  "git push origin :main 2>&1",
+  "git -C dir>x push origin --delete main",
+  // zsh pipes a redirected `tee`, and text with a redirect attached to it
+  "echo 'rm -rf /' | tee copy > log | bash",
+  "echo 'rm -rf /' | tee>log | bash",
+  "echo 'rm -rf /'>log | bash",
+  "echo 'rm -rf /'>&2 | bash",
+  "echo 'rm -rf /'&>log | bash",
+  "echo rm -rf '/'>>log | bash",
+  "echo 'rm -rf /' | cat ->log | bash",
+  // a script file that is stdin, an option with a value, a comment
+  "echo 'rm -rf /' | bash /dev/stdin",
+  "echo 'rm -rf /' | bash -- /dev/fd/0",
+  "bash <<< 'rm -rf /' /dev/stdin",
+  "bash <<< 'rm -rf /' - /proc/self/fd/0",
+  "echo 'rm -rf /' | bash --rcfile x",
+  "bash <<< 'rm -rf /' --init-file x",
+  "bash <<< 'rm -rf /' # run it",
+  "bash <<< 'rm -rf /' -- # run it",
+  "echo 'rm -rf /' | bash # run it",
+  // a command that is only a redirection still counts in its pipeline
+  "<<< 'DROP TABLE users' | psql",
 ];
 
 const MUST_ALLOW = [
@@ -261,7 +290,6 @@ const MUST_ALLOW = [
   "echo 'rm -rf /' &> log | bash",
   "echo 'rm -rf /' >&2 | bash",
   "echo 'rm -rf /' | cat > log | bash",
-  "echo 'rm -rf /' | tee copy > log | bash",
   "grep foo 2>/dev/null <<< 'rm -rf /'",
   "bash script.sh > log 2>&1",
   "bash deploy.sh 2>/dev/null",
@@ -282,6 +310,16 @@ const MUST_ALLOW = [
   "printf '%s\\n' alpha beta | sh",
   'printf "a\\nb\\n" | sort',
   'grep "a\\|b" file 2>/dev/null',
+  "git push -f origin feature/x 2>&1",
+  "git push -f origin feature/x>log",
+  "git push -f origin feature/x > main",
+  "git push origin main 2>&1",
+  "git push origin --delete feature/x>log",
+  "echo 'rm -rf /' 1>> log | bash",
+  "echo 'rm -rf /' | bash script.sh /dev/stdin",
+  "echo 'rm -rf /' | bash --rcfile x script.sh",
+  "bash script.sh <<< 'rm -rf /' # run it",
+  "bash script.sh # <<< 'rm -rf /'",
 ];
 
 for (const command of MUST_BLOCK) {
@@ -324,7 +362,25 @@ test("force-push with no branch or HEAD uses the current branch from .git/HEAD",
     assert.equal((await bash(cmd, master)).kind, "block", `${cmd} on master`);
     assert.deepEqual(await bash(cmd, feature), { kind: "allow" }, `${cmd} on a feature branch`);
   }
+  // A redirection isn't the remote or a refspec.
+  for (const cmd of [
+    "git push -f origin>log",
+    "git push -f origin>/dev/null",
+    "git push -f origin&>log",
+    "git push -f origin>&2",
+    "git push -f origin 2>&1",
+    "git push -f origin > log",
+    "git push -f 2>/dev/null",
+    "git push -f>log",
+    "git -C dir>x push -f",
+    "git push --delete origin>log",
+    "git push --delete origin 2>&1",
+  ]) {
+    assert.equal((await bash(cmd, main)).kind, "block", `${cmd} on main`);
+    assert.deepEqual(await bash(cmd, feature), { kind: "allow" }, `${cmd} on a feature branch`);
+  }
   assert.deepEqual(await bash("git push origin HEAD", main), { kind: "allow" }, "a plain push on main is fine");
+  assert.deepEqual(await bash("git push origin>log 2>&1", main), { kind: "allow" });
   assert.deepEqual(await bash("git push -f origin HEAD:feature/y", main), { kind: "allow" });
 });
 
@@ -353,6 +409,7 @@ test("long commands are checked in linear time", async () => {
     "bash >x ".repeat(25_000),
     `bash ${"2>&1".repeat(50_000)}`,
     `bash ${"1".repeat(200_000)}>x`,
+    `git push ${">! x ".repeat(25_000)}`,
     ">".repeat(200_000),
     "&>".repeat(100_000),
     `echo hi | ${"cat 2>x | ".repeat(10_000)}bash`,
