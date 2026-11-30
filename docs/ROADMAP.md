@@ -27,7 +27,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ✅ |
 | session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ✅ |
 | monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ✅ |
-| escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
+| escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ✅ |
 
 ## 0. Scaffold and design sketch ✅
 
@@ -193,14 +193,14 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] Solution-style `tsconfig.json` (`references`): propose a typecheck that checks the referenced projects (such as `tsc -b`) without writing files into the tree, or say in `notes` why none is proposed
 - [x] Table-driven fixtures, including single-stack and current monorepo layouts (no regression); README, CHANGELOG and rationale
 
-## escape-tracking: what got past the gate ⬜
+## escape-tracking: what got past the gate ✅
 
-- [ ] Record enough at each gate pass to find the covered change later (today's fingerprint hashes paths, mtimes, sizes and commands, so it can't be matched to a commit)
-- [ ] Link later reverts and fix-up commits (`git log`) to the pass that covered the change
-- [ ] Link failing CI runs and review findings on the PR (`gh`) to the same pass
-- [ ] Network access stays out of the hooks; where `gh` runs, `network.hosts` in `plugin.json` and the privacy rules are updated to match
-- [ ] `stats` shows escapes beside coverage, says when a source couldn't be read, and still gives no single effectiveness percentage
-- [ ] Table-driven tests with stub `git` history and `gh` output; README, CHANGELOG and rationale
+- [x] Record enough at each gate pass to find the covered change later (today's fingerprint hashes paths, mtimes, sizes and commands, so it can't be matched to a commit)
+- [x] Link later reverts and fix-up commits (`git log`) to the pass that covered the change
+- [x] Link failing CI runs and review findings on the PR (`gh`) to the same pass
+- [x] Network access stays out of the hooks; where `gh` runs, `network.hosts` in `plugin.json` and the privacy rules are updated to match
+- [x] `stats` shows escapes beside coverage, says when a source couldn't be read, and still gives no single effectiveness percentage
+- [x] Table-driven tests with stub `git` history and `gh` output; README, CHANGELOG and rationale
 
 ## Completion log
 
@@ -901,3 +901,35 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - TypeScript 6 and 7 weren't tried. Neither were `pnpm exec` or `yarn` finding a root-installed tool from a package, or a real workspace project.
 - The Rust edition search for the project root itself still reads parent directories above the project, as before.
 
+### escape-tracking: what got past the gate (2026-11-30)
+
+**Shipped**
+- `lib/passes.mjs` owns `.harness/state/passes.jsonl`: for each passing gate run, the time, session, passed stages and `sha256(path, git blob id)` of each file a passing stage covered and that didn't change during the checks. Rotates at 1 MiB; 2,000 files per pass. The metrics schema is unchanged.
+- `verify-gate` hashes the files before the stages and records the pass after them; `runStage` also reports `checkedPaths`. Recording fails open.
+- `lib/github.mjs`, the only code that runs `gh`: `gh api --method GET` with argument arrays, 30 pull requests, 100 records a call, 15 s a call and 90 s in all, responses rebuilt from checked fields, failures as fixed reasons.
+- `lib/escapes.mjs`: reverts and fix-ups that name their commit, failed GitHub Actions runs and review findings, each matched by content to earlier passes as linked, partial, ambiguous or unlinked with a reason. Nothing is stored.
+- `stats --escapes [--offline]`: an `escapes` row under coverage (`not checked` without the flag), a section listing sources and events, and new `--json` keys. `/harness:stats` uses it only when asked what got past.
+- New read-only queries in `lib/git.mjs`; the log rotation moved to `lib/state.mjs` for both logs.
+- `plugin.json` `network.hosts` is `["api.github.com"]`; README (Escapes, privacy, known gaps), CHANGELOG and rationale ("Tracking escapes").
+
+**Verified**
+- `npm test`: 976/976 passing (932 on `main`). `test/escapes.test.mjs` uses real temp git repos (squash merge, rebase, amend, merge revert, subdirectory root, shallow clone, unborn `HEAD`) and a stub `gh` that is the only one on `PATH` (`test/gh-stub.mjs`). `test/passes.test.mjs` covers the record, and gate, stats, CLI and e2e cases were added.
+- `claude plugin validate .` passes, with the expected icon warning.
+- Live, read-only, against `rajitharx/jj-harness` with gh 2.97.0: all three sources read as `checked` in about 18 s. It listed 3 failing commits (PRs #4, #8 and #10; `gh run list` shows the same three, one of them with two failed runs), 0 review findings with 7 comment-only reviews not classified, and 3 `fix:` commits naming no commit. All 3 events are `no pass records yet`. PR #10's failing head matched 5 files, as `gh pr view` lists.
+- On a scratch clone with one **synthetic** pass record holding 3 of those 5 files, the same live run reported that CI failure as partly linked, 3/5. No link from a real session has been seen.
+- `gh` messages for a missing remote, a non-GitHub remote, bad credentials, no sign-in and an unknown commit were observed and the error mapping follows them. A rate limit wasn't triggered; its message is assumed.
+
+**Changes from the sketch**
+- Content hashes, not commit ids, and in their own log, not a metrics field or a results store.
+- No "within N days" window between a change and its fix: only fix-ups that name a commit count, and `--since` (default 30 days) bounds the reports.
+- Not in the checklist: `--offline`.
+- Review findings are change requests and line comments; summary-only reviews are counted, not classified.
+
+**Known gaps**
+- A link is a correlation. No link isn't safety: unnamed fixes, other CI systems, timed out or cancelled runs, re-run successes, conversation comments and summary-only reviews (how this repository reviews) aren't matched or aren't seen at all. Flaky runs and product reverts count; a revert later undone is still listed.
+- Only passes recorded from this version, in the same checkout (a worktree has its own state), and made before the report. An agent that stops after CI has failed shows as `passed-after`.
+- Content changed after the pass (amend, conflict resolution, a squash merge with other edits to the file) doesn't match. Symlinks, files over 16 MB and files past 2,000 in one pass aren't recorded.
+- A command without a file filter counts every file in scope as checked, as coverage does.
+- Commits are never fetched; only `HEAD`'s newest 2,000 are scanned for reverts. A shallow clone's boundary commit can't be a target.
+- A busy repository reads as `partly checked` past 30 pull requests or 100 failed runs; there is no flag to raise the limits. GitHub Enterprise wasn't tried.
+- The gate now runs `git hash-object` twice on each run with changes; its cost on a very large change set wasn't measured.

@@ -164,6 +164,7 @@ test("runStage reports checkedCount: the distinct changed files a stage covered,
   for (const [name, lint, expected] of cases) {
     const r = await runStage("lint", project({ lint }), files);
     assert.equal(r.checkedCount, expected, name);
+    assert.equal(new Set(r.checkedPaths).size, expected, `${name}: the same files as paths`);
   }
   const failing = await runStage("lint", project({ lint: [{ run: "node argv.cjs {files}", files: ["**/*.ts"] }, { run: "node -e \"process.exit(1)\"", files: ["**/*.md"] }] }), files);
   assert.equal(failing.ok, false);

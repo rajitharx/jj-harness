@@ -6,7 +6,7 @@ A reusable agent harness for Claude Code, shipped as a plugin. Install it once a
 - **Verification loop**: formats each edited file, and runs lint, typecheck and the tests related to what the session changed, committed or not, before the agent can stop.
 - **Session memory**: injects the branch, dirty files, verify commands and the last progress note at session start.
 - **Workflow skills**: `harness-init`, `plan`, `verify`, `review`, `ship`, `handoff`, `stats`.
-- **Stats**: records what the harness did in each session and reports how much of a change its checks covered and what they caught (`harness stats`).
+- **Stats**: records what the harness did in each session and reports how much of a change its checks covered and what they caught (`harness stats`), and on request what was reported later: reverts, CI failures and review findings (`stats --escapes`).
 - **Agents**: `reviewer` (read-only, verified findings only) and `test-writer` (tests in the project's style, related tests only).
 
 Version 0.3.1. See [`CHANGELOG.md`](CHANGELOG.md), the per-step log in [`docs/ROADMAP.md`](docs/ROADMAP.md) and the design in [`docs/design/rationale.md`](docs/design/rationale.md). Needs Node ≥22 on `PATH`; there are no dependencies to install.
@@ -160,7 +160,7 @@ All four events go through one entry point, `hooks/run.mjs <Event>`. It always e
 | PreToolUse (Bash) | `guard-bash` | Denies `rm -rf` on `/`, `~`, `.` and similar; force-push to or deletion of `main`/`master`; downloads piped into a shell; `DROP`/`TRUNCATE` sent to a database client; `mkfs`, `dd of=/dev/…`, `chmod -R /`, fork bombs; and your `blockedCommands`. The reason names a safer alternative. |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit) | `guard-paths` | Denies edits matching `protectedPaths`, including `**/` patterns outside the project such as `~/.ssh/id_ed25519`. |
 | PostToolUse (Edit, Write, MultiEdit) | `format-on-edit` | Runs `verify.format` on the edited file. Silent on success. |
-| Stop | `verify-gate` | If the session changed files (see [Session scope](#session-scope)), runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none, or `no checks ran` when every stage was skipped. A passing set of changes is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, couldn't save its state, or a check couldn't be done), it shows you why. A check can't be done when its command can't be started, or when a file list split over several runs runs out of time (the command that timed out was split, or split commands before it in the stage used over half of the time limit): that never blocks, so **a hang inside a split list is allowed**, with the notice, the other stages still run and can block, and nothing is recorded as passed (`harness: lint did not run test ✓ · not a pass, but the stop is allowed. …`). `harness verify` reports the same case as `FAILED` and exits 1. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. State lives in `.harness/state/`, which ignores itself in git. |
+| Stop | `verify-gate` | If the session changed files (see [Session scope](#session-scope)), runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none, or `no checks ran` when every stage was skipped. A passing set of changes is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, couldn't save its state, or a check couldn't be done), it shows you why. A check can't be done when its command can't be started, or when a file list split over several runs runs out of time (the command that timed out was split, or split commands before it in the stage used over half of the time limit): that never blocks, so **a hang inside a split list is allowed**, with the notice, the other stages still run and can block, and nothing is recorded as passed (`harness: lint did not run test ✓ · not a pass, but the stop is allowed. …`). `harness verify` reports the same case as `FAILED` and exits 1. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. A pass also leaves a [pass record](#escapes) for escape tracking. State lives in `.harness/state/`, which ignores itself in git. |
 
 ## Skills and agents
 
@@ -174,30 +174,32 @@ Plugin skills and agents are named `harness:<name>`.
 | `/harness:review` | Send the diff to `harness:reviewer`, re-check its findings and report them by severity. |
 | `/harness:ship` | Refuse on `main`/`master`, verify, commit without protected files, push and open a PR with `gh pr create`. |
 | `/harness:handoff` | Append a dated progress note to `.harness/progress.md` for the next session. |
-| `/harness:stats` | Report what the harness checked and caught in a session, and quote the numbers. |
+| `/harness:stats` | Report what the harness checked and caught in a session, and quote the numbers. Asked what got past the checks, it adds [`--escapes`](#escapes). |
 
 - **`harness:reviewer`** reviews a diff or a branch against a base ref for correctness, security, concurrency, error handling, test gaps and the project's rules. It checks each finding against the code (CONFIRMED if reproduced, PLAUSIBLE if reasoned) and ends with `Verdict: approve | request changes`. Its tools are `Read, Grep, Glob, Bash`, with no editing tools.
 - **`harness:test-writer`** writes tests in the project's style, changes only tests and fixtures, runs only the related tests, and reports real bugs instead of fixing production code.
 
 Use them through `/harness:review` (and the test-writer offers in `review`, `ship` and `plan`), or directly: `@agent-harness:reviewer review my branch against main`.
 
-The skills call the plugin's CLI, which you can run yourself: `node <plugin>/bin/harness.mjs init` (a dry run that prints JSON), `init --write [--force-config] [--packages <paths>]` (`--packages apps/web,apps/backend` keeps only those packages of a monorepo) `verify [--all | --base <ref>]` and `stats [--session <id> | --last | --since <when>] [--json]` (see [Stats](#stats)). `verify` exits 0 on `verify: passed` and also on `verify: nothing ran` (no check executed, which is not a pass), 1 when a check fails and 2 on a usage, config or git error. `stats` exits 0 after a report or `stats: no data`, and 2 on a usage error or an unreadable `.harness/state/`.
+The skills call the plugin's CLI, which you can run yourself: `node <plugin>/bin/harness.mjs init` (a dry run that prints JSON), `init --write [--force-config] [--packages <paths>]` (`--packages apps/web,apps/backend` keeps only those packages of a monorepo) `verify [--all | --base <ref>]` and `stats [--session <id> | --last | --since <when>] [--escapes [--offline]] [--json]` (see [Stats](#stats)). `verify` exits 0 on `verify: passed` and also on `verify: nothing ran` (no check executed, which is not a pass), 1 when a check fails and 2 on a usage, config or git error. `stats` exits 0 after a report or `stats: no data`, and 2 on a usage error or an unreadable `.harness/state/`.
 
 ## Stats
 
 Every hook run leaves a small record in `.harness/state/metrics.jsonl`, and `harness stats` answers one question: *how much of this change did the harness actually check, and what did it catch?*
 
 ```sh
-node <plugin>/bin/harness.mjs stats [--session <id> | --last | --since <when>] [--json]
+node <plugin>/bin/harness.mjs stats [--session <id> | --last | --since <when>] [--escapes [--offline]] [--json]
 ```
 
 - `--last` (the default) is the most recent session that has a Stop-gate run. `--session <id>` is one session. `--since <when>` is every session since then (`7d`, `24h`, or a date such as `2026-11-20`), shown as totals plus one line per session.
 - `--json` prints one object with the same numbers. Without data it prints `stats: no data` and exits 0; a usage error or an unreadable `.harness/state/` exits 2. Times are UTC.
+- `--escapes` adds what was reported after the checks ran (see [Escapes](#escapes)). It is the only part of the harness that uses the network; `--offline` leaves that out.
 - `/harness:stats` runs it and quotes the output.
 
 ```
 harness stats — session 3f2a9c1e… (2026-11-22 07:40 → 08:05 UTC)
 verification coverage   80%  (8/10 changed files checked by ≥1 stage)
+escapes                 not checked  (stats --escapes)
 stages                  lint ✓ 8/10 · typecheck skipped · test ✓ 6/10
 gate                    3 stops · 2 blocks · final: pass after 2 blocks
 caught                  2 failures fixed before stop (lint 1, test 1)
@@ -205,7 +207,7 @@ format-on-edit          12/12 ok
 guards                  1 deny (bash: force-push-main) · 0 path denies
 ```
 
-**There is no "harness effectiveness" score.** Dividing what the harness caught by anything would need the bugs it missed, and those aren't known here. The one percentage is verification coverage; the rest are counts and outcomes.
+**There is no "harness effectiveness" score.** Dividing what the harness caught by anything would need the bugs it missed. `--escapes` finds some of what was reported later, never all of it, so those are listed beside coverage and not divided into anything. The one percentage is verification coverage; the rest are counts and outcomes.
 
 ### Definitions
 
@@ -215,6 +217,54 @@ guards                  1 deny (bash: force-push-main) · 0 path denies
 - **Stops, blocks**: gate runs, and those that blocked. A stop with nothing in scope, or no new changes since the last pass, isn't a gate run and isn't recorded.
 
 A high coverage number means "checked", not "bug-free". It says nothing about how good the checks are.
+
+### Escapes
+
+```sh
+node <plugin>/bin/harness.mjs stats --escapes [--offline] [--since <when>]
+```
+
+It looks for problems reported in the window (`--since`, else the last 30 days) and matches each to the gate passes that checked the change:
+
+```
+harness stats — session 3f2a9c1e… (2026-11-22 07:40 → 08:05 UTC)
+verification coverage   80%  (8/10 changed files checked by ≥1 stage)
+escapes                 1 linked (revert 1) · CI failures not checked · review findings not checked
+…
+
+escapes: problems reported 2026-10-31 → 2026-11-30 UTC, matched to gate passes by file content
+pass records            4, the oldest from 2026-11-22
+reverts and fix-ups     1 found: 1 linked; not counted, naming no commit: 3 fix commits
+CI failures             not checked (gh is not installed)
+review findings         not checked (gh is not installed)
+
+events
+  linked      revert 1a2b3c4 of 9f8e7d6 · 2026-11-28 · 2/2 files · session 3f2a9c1e… (2026-11-22 07:41, lint, test)
+
+A link means a gate pass recorded the same file content. It is a correlation, not proof that the
+checks missed the problem; no link isn't proof that nothing got past them.
+```
+
+**Pass records.** Each passing Stop-gate run adds a line to `.harness/state/passes.jsonl`: the time, the session, the stages that passed, and for each file a passing stage covered, a hash of its path and git blob id. A file whose content changed while the checks ran isn't recorded. Matching is by content, not commit id, because the gate often passes before the commit exists, and squash merges, rebases and amends give new ids: the same content at the same path still matches, and content that changed after the pass (an amend, a merge with other edits to the file) doesn't. Only changes checked since this version can be linked.
+
+**Events.**
+
+| Event | Found in | The change that is matched |
+| ----- | -------- | -------------------------- |
+| Revert | commits reachable from `HEAD` with `This reverts commit <id>` | the reverted commit's own (for a merge, against the parent the message names, else the first) |
+| Fix-up | commits with a `Fixes: <id>` trailer, or a `fixup!`/`amend!` subject that exactly one earlier commit has | the named commit's own |
+| CI failure | failed GitHub Actions runs, one event per commit | everything the pull request's branch changed up to that commit; the commit's own change when it has no single pull request or is already in the base |
+| Review finding | a review that requested changes, or a comment review with comments on lines | the commented files as they were commented on; without line comments, everything the branch changed up to the reviewed commit |
+
+A commit that looks like a revert or a fix but names no commit, and a review with neither a change request nor a line comment (a summary only, or a dismissed review), are counted and not matched. Review and commit text is never read to guess.
+
+**Statuses.** `linked`: every changed file's content was recorded by a pass made before the report. `partly`: some of them (the line says how many). `ambiguous`: a file's content was recorded by more than one session, so which pass covered it isn't known (all are listed), or several commits fit a `fixup!`. `not linked`, with the reason: no pass recorded the content, only passes after the report did, no records yet, the commit isn't in the local clone or wasn't found, or the change leaves no file content (deletions only). Different files matched to different sessions list each session. The session rows count linked and partly linked events together.
+
+**What a link proves.** Only that a gate pass checked the same file content that was in the reported change. It doesn't show that the problem is in that file, that any of the commands could have found it (a whole-project command counts every file in its scope, as in coverage), or that the report is right: a flaky CI run or a revert for product reasons looks the same. No link doesn't show that nothing got past.
+
+**Sources not read** say `not checked` with a reason (`gh is not installed`, `gh is not signed in`, `no GitHub remote`, `GitHub rate limit`, `gh timed out`, …) or `partly checked`, never zero. In `--json` a session's counts are `null` when it has no pass record or nothing was checked. A failure of `git` or `gh` doesn't change the exit code.
+
+**Network.** Only `--escapes` without `--offline` uses it, never a hook. CI and review events need the [GitHub CLI](https://cli.github.com), signed in; it is not needed for anything else. The command runs `gh api --method GET`, with your `gh` sign-in, for the repository `gh` picks for the project (its remotes, or `GH_REPO`): the 30 most recently updated pull requests, up to 100 failed runs, and up to 100 reviews and 100 line comments for each of those updated in the window. Each call has 15 s and all together 90 s. Nothing else is fetched (not `git fetch`), and nothing from GitHub is stored. The output holds commit ids, pull request numbers, dates, session ids and stage names; no titles, messages, review text or paths.
 
 ### `--json` keys
 
@@ -232,16 +282,35 @@ A high coverage number means "checked", not "bug-free". It says nothing about ho
               "caught", "formatOnEdit", "guards" } }  // summed over sessions; coverage = total checked / total changed
 ```
 
+With `--escapes` there is also:
+
+```
+"sessions"[].escapes, "totals".escapes:  { "passRecords", "linked" (null = nothing to match with), "ambiguous", "byKind": { "<kind>": n } }
+"escapes": { "since", "until",
+             "passRecords": { "count", "since", "bySession": { "<session>": n } },
+             "sources": { "git" | "ci" | "reviews": { "state": "checked"|"partial"|"not-checked", "reason" } },
+             "events": [ { "source", "kind": "revert"|"fixup"|"fixes"|"ci-failure"|"review", "at", "target", "by", "pr",
+                           "status": "linked"|"partial"|"ambiguous"|"unlinked", "reason", "files", "matched",
+                           "passes": [ { "session", "ts", "stages" } ] } ],     // each session's earliest matching pass
+             "unidentified": { "reverts", "fixCommits", "reviews" } }
+```
+
 `stages` and `coverage` come from the last gate run. Keys are only added, never renamed, within `"v": 1`.
 
 ### Privacy
 
-The log is local: it stays in `.harness/state/` (which ignores itself in git), is never committed and is never sent anywhere. It holds only counts, rule ids (`force-push-main`), stage names, outcomes, durations, the session id and a hash of the changed-file state. It never holds command text, command output, file contents, environment values or file paths: `lib/metrics.mjs` rebuilds every entry from a list of known fields, so a policy can't add them by accident. The file is trimmed to its newest half once it passes 1 MiB. Recording can't change what a hook does: if the log can't be written, the hook behaves as if it weren't there.
+The logs are local: they stay in `.harness/state/` (which ignores itself in git), are never committed and are never sent anywhere. The metrics log holds only counts, rule ids (`force-push-main`), stage names, outcomes, durations, the session id and a hash of the changed-file state. The pass records hold times, session ids, stage names and a hash of each checked file's path and blob id. Neither holds command text, command output, file contents, environment values, file paths, commit messages or review text: `lib/metrics.mjs` rebuilds every entry from a list of known fields, so a policy can't add them by accident. Each file is trimmed to its newest half once it passes 1 MiB. Recording can't change what a hook does: if a log can't be written, the hook behaves as if it weren't there. For what `--escapes` sends to GitHub, see [Escapes](#escapes).
 
 ### Known gaps
 
 - Coverage is a lower bound (above).
-- **Escapes aren't measured**: problems found after the gate passed (CI failures, review findings, reverts) aren't linked back to a session. Without them there's no way to say how many problems the checks missed.
+- **Escapes are a partial, correlational view** ([what a link proves](#escapes)). Problems that are never reverted, fixed with a named commit, caught by GitHub Actions or reviewed on lines aren't seen.
+- Pass records belong to one checkout: another clone, machine or worktree has its own. A pass records at most 2,000 files of up to 16 MB (no symlinks), and the newest records are kept up to 1 MiB.
+- Only passes made before a report count. When CI finishes or a review arrives before the agent stops, the event shows as `only passes made after the report have this content`.
+- git: only commits reachable from `HEAD` (the newest 2,000) are read, so a revert on another branch, a `fixup!` that was squashed away and a revert without git's line are missed. A revert that was itself undone is still listed.
+- CI: GitHub Actions runs whose conclusion is `failure` only (not timed out or cancelled runs, nor other CI systems). A run re-run to success disappears, a flaky or infrastructure failure counts, and job logs aren't read.
+- Reviews: pull request conversation comments aren't read, so a finding posted there isn't counted at all. A line comment counts whoever wrote it, the author included; comments on an approving review don't.
+- Commits are never fetched: after a squash merge, a clone without the branch's commits can't match them. `plugin.json` declares `api.github.com`; a GitHub Enterprise host that `gh` is set up for is used too.
 - Only the Stop gate's runs count toward coverage. Work the agent verified by itself, or a `harness verify` run by hand, isn't recorded.
 - Volume: each guard check is recorded, allows included, so a very long session can pass 1 MiB and have its oldest half trimmed (undercounting `caught`). A concurrent hook can lose a line when the file is trimmed. Recording also creates `.harness/state/` (with its self-ignoring `.gitignore`) in a project that has no config.
 - Sessions are told apart by the session id Claude Code sends; a hook that doesn't send one is recorded without it and shown as `(none)`.

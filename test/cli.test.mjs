@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "../lib/config.mjs";
 import { recordMetric } from "../lib/metrics.mjs";
+import { ghStub } from "./gh-stub.mjs";
 import { git, makeRepo, writeFile } from "./helpers.mjs";
 
 const CLI = fileURLToPath(new URL("../bin/harness.mjs", import.meta.url));
@@ -414,6 +415,7 @@ test("stats: the default reports the most recent session that has a gate run", a
     [
       "harness stats — session new-sess… (2026-11-22 07:40 → 08:00 UTC)",
       "verification coverage   80%  (8/10 changed files checked by ≥1 stage)",
+      "escapes                 not checked  (stats --escapes)",
       "stages                  lint ✓ 8/10 · test ✓ 6/10",
       "gate                    2 stops · 1 block · final: pass after 1 block",
       "caught                  1 failure fixed before stop (lint 1)",
@@ -484,6 +486,59 @@ test("stats: usage errors and an unreadable state dir are exit 2", async () => {
   assert.equal(r.code, 2);
   assert.match(r.stderr, /stats: could not read the metrics log/);
   assert.equal(r.stdout, "");
+});
+
+test("stats --escapes: git and gh are read, and the window follows --since", async () => {
+  const root = statsFixture();
+  writeFile(root, "README.md", "changed\n");
+  git(root, "commit", "-q", "-am", `docs: x\n\nThis reverts commit ${"1".repeat(40)}.`);
+  const stub = ghStub([{ match: ".", stderr: "gh: Bad credentials (HTTP 401)", exit: 1 }]);
+  const saved = process.env.PATH;
+  process.env.PATH = stub.env.PATH;
+  try {
+    const r = await cli(root, "stats", "--escapes");
+    assert.deepEqual([r.code, r.stderr], [0, ""]);
+    assert.match(r.stdout, /^escapes {17}unknown: this session has no pass record to link to · CI failures not checked · review findings not checked$/m);
+    assert.match(r.stdout, /^reverts and fix-ups {5}1 found: 1 not linked$/m);
+    assert.match(r.stdout, /^CI failures {13}not checked \(gh is not signed in\)$/m);
+    assert.equal(stub.calls().length, 1);
+
+    const json = JSON.parse((await cli(root, "stats", "--escapes", "--since", "2026-11-01", "--json")).stdout);
+    assert.equal(json.escapes.since, "2026-11-01T00:00:00.000Z");
+    assert.equal(json.sessions[0].escapes.linked, null);
+    const month = JSON.parse((await cli(root, "stats", "--escapes", "--offline", "--json")).stdout);
+    const days = (Date.parse(month.escapes.until) - Date.parse(month.escapes.since)) / 86_400_000;
+    assert.equal(days, 30);
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test("stats without --escapes never runs gh", async () => {
+  const root = statsFixture();
+  const stub = ghStub([]);
+  const saved = process.env.PATH;
+  process.env.PATH = stub.env.PATH;
+  try {
+    await cli(root, "stats");
+    await cli(root, "stats", "--json");
+    await cli(root, "stats", "--escapes", "--offline");
+    assert.deepEqual(stub.calls(), []);
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test("stats --escapes: --offline alone and unreadable pass records are exit 2", async () => {
+  const root = statsFixture();
+  const alone = await cli(root, "stats", "--offline");
+  assert.equal(alone.code, 2);
+  assert.match(alone.stderr, /stats: --offline needs --escapes/);
+  mkdirSync(join(root, ".harness/state/passes.jsonl"), { recursive: true });
+  const r = await cli(root, "stats", "--escapes", "--offline");
+  assert.deepEqual([r.code, r.stdout], [2, ""]);
+  assert.match(r.stderr, /stats: could not read the pass records/);
+  assert.equal((await cli(root, "stats")).code, 0, "plain stats doesn't need them");
 });
 
 test("stats: runs from a subdirectory of the project", async () => {

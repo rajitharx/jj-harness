@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReport, coverageOf, parseSince, renderReport, summarizeSession } from "../lib/stats.mjs";
+import { buildReport, coverageOf, parseSince, renderReport, summarizeSession, withEscapes } from "../lib/stats.mjs";
 
 let clock;
 const reset = () => (clock = Date.parse("2026-11-22T07:40:00Z"));
@@ -173,6 +173,7 @@ test("the human block for one session", () => {
     [
       "harness stats — session 3f2a9c1e… (2026-11-22 07:41 → 07:57 UTC)",
       "verification coverage   80%  (8/10 changed files checked by ≥1 stage)",
+      "escapes                 not checked  (stats --escapes)",
       "stages                  lint ✓ 8/10 · typecheck skipped · test ✓ 6/10",
       "gate                    3 stops · 2 blocks · final: pass after 2 blocks",
       "caught                  2 failures fixed before stop (lint 1, test 1)",
@@ -291,4 +292,115 @@ test("parseSince: durations and ISO dates; anything else is null", () => {
     ["Nov 20", null],
   ];
   for (const [text, expected] of cases) assert.equal(parseSince(text, now)?.toISOString() ?? null, expected, JSON.stringify(text));
+});
+
+// ---------------------------------------------------------------- escapes
+
+const CHECKED = { git: { state: "checked" }, ci: { state: "checked" }, reviews: { state: "checked" } };
+const NO_GH = { git: { state: "checked" }, ci: { state: "not-checked", reason: "gh is not installed" }, reviews: { state: "not-checked", reason: "gh is not installed" } };
+const NOTHING = Object.fromEntries(Object.keys(CHECKED).map((k) => [k, { state: "not-checked", reason: "git can't read a repository here" }]));
+const found = (fields) => ({
+  source: "git",
+  kind: "revert",
+  at: "2026-11-28T09:00:00.000Z",
+  target: "9".repeat(40),
+  by: "1".repeat(40),
+  status: "linked",
+  files: 2,
+  matched: 2,
+  passes: [{ session: "3f2a9c1e-aaaa", ts: "2026-11-22T07:41:00.000Z", stages: ["lint", "test"] }],
+  ...fields,
+});
+const escapesOf = ({ events = [], sources = CHECKED, records = { "3f2a9c1e-aaaa": 2 }, unidentified = {} } = {}) => ({
+  since: "2026-10-31T00:00:00.000Z",
+  until: "2026-11-30T00:00:00.000Z",
+  passRecords: { count: Object.values(records).reduce((a, b) => a + b, 0), since: Object.keys(records).length ? "2026-11-22T07:41:00.000Z" : null, bySession: records },
+  sources,
+  events,
+  unidentified: { reverts: 0, fixCommits: 0, reviews: 0, ...unidentified },
+});
+const oneSession = () => {
+  reset();
+  return buildReport([gate("pass", 2, [stage("lint", "pass", 2)])], { scope: "last" });
+};
+const row = (text) => /^escapes {17}(.*)$/m.exec(text)?.[1];
+
+test("the session's escapes row sits under coverage and never shows a bare zero", () => {
+  const ci = found({ source: "ci", kind: "ci-failure", status: "partial", matched: 1 });
+  const cases = [
+    ["not asked", undefined, "not checked  (stats --escapes)"],
+    ["all sources read, nothing matched", {}, "none linked"],
+    ["gh missing", { sources: NO_GH }, "none linked · CI failures not checked · review findings not checked"],
+    ["a partly read source", { sources: { ...CHECKED, ci: { state: "partial", reason: "x" } } }, "none linked · CI failures partly checked"],
+    ["no pass record", { records: {} }, "unknown: this session has no pass record to link to"],
+    ["nothing could be read", { sources: NOTHING }, "reverts and fix-ups not checked · CI failures not checked · review findings not checked"],
+    ["matched and ambiguous", { events: [found(), ci, found({ status: "ambiguous" })] }, "2 linked (revert 1, CI failure 1) · 1 ambiguous"],
+    ["another session's event isn't this one's", { events: [found({ passes: [{ session: "other", ts: "2026-11-22T07:41:00.000Z", stages: [] }] })] }, "none linked"],
+  ];
+  for (const [name, escapes, expected] of cases) {
+    const report = escapes ? withEscapes(oneSession(), escapesOf(escapes)) : oneSession();
+    const text = renderReport(report);
+    assert.equal(row(text), expected, name);
+    assert.match(text, /^verification coverage.*\nescapes/m, name);
+  }
+});
+
+test("--json: counts are null, not 0, when nothing could be matched", () => {
+  const counts = (escapes) => {
+    const report = withEscapes(oneSession(), escapesOf(escapes));
+    return [report.sessions[0].escapes.linked, report.totals.escapes.linked];
+  };
+  assert.deepEqual(counts({}), [0, 0]);
+  assert.deepEqual(counts({ records: {} }), [null, null]);
+  assert.deepEqual(counts({ sources: NOTHING }), [null, null]);
+  assert.equal(oneSession().sessions[0].escapes, undefined, "no key unless asked");
+});
+
+test("the escapes section lists each source and event, matched ones first, and says what a link means", () => {
+  const events = [
+    found({ source: "reviews", kind: "review", status: "unlinked", reason: "no-match", by: undefined, pr: 8, files: 1, matched: 0, passes: [] }),
+    found({ kind: "fixup", status: "ambiguous", reason: "several-targets", target: null, matched: 0, passes: [] }),
+    found(),
+  ];
+  const sources = { ...CHECKED, ci: { state: "not-checked", reason: "GitHub rate limit" } };
+  const text = renderReport(withEscapes(oneSession(), escapesOf({ events, sources, unidentified: { reverts: 1, fixCommits: 2, reviews: 4 } })));
+  assert.equal(
+    text.slice(text.indexOf("escapes: ")),
+    [
+      "escapes: problems reported 2026-10-31 → 2026-11-30 UTC, matched to gate passes by file content",
+      "pass records            2, the oldest from 2026-11-22",
+      "reverts and fix-ups     2 found: 1 linked · 1 ambiguous; not counted, naming no commit: 1 revert, 2 fix commits",
+      "CI failures             not checked (GitHub rate limit)",
+      "review findings         1 found: 1 not linked; not counted, with no change request or line comment: 4 reviews",
+      "",
+      "events",
+      "  linked      revert 1111111 of 9999999 · 2026-11-28 · 2/2 files · session 3f2a9c1e… (2026-11-22 07:41, lint, test)",
+      "  ambiguous   fix-up 1111111 of an unknown commit · 2026-11-28 · more than one commit has that subject",
+      "  not linked  review of 9999999 (PR #8) · 2026-11-28 · no pass recorded this content",
+      "",
+      "A link means a gate pass recorded the same file content. It is a correlation, not proof that the",
+      "checks missed the problem; no link isn't proof that nothing got past them.",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(text, /score|effective|rate:/i);
+});
+
+test("with no sessions the escapes are still shown, and a long list is cut", () => {
+  const events = Array.from({ length: 23 }, () => found());
+  const text = renderReport(withEscapes(buildReport([], { scope: "last" }), escapesOf({ events })));
+  assert.match(text, /^stats: no data\n\nescapes: /);
+  assert.match(text, /^ {2}… 3 more \(--json lists all\)$/m);
+});
+
+test("--since shows escapes in the totals and on each session line", () => {
+  reset();
+  const other = { ...gate("pass", 1, [stage("lint", "pass", 1)]), session: "unrecorded" };
+  const report = buildReport([gate("pass", 2, [stage("lint", "pass", 2)]), other], { scope: "since" });
+  const plain = renderReport(report);
+  assert.match(plain, /^escapes {17}not checked {2}\(stats --escapes\)$/m);
+  assert.doesNotMatch(plain, /· escapes/);
+  const text = renderReport(withEscapes(report, escapesOf({ events: [found()] })));
+  assert.match(text, /^escapes {17}1 linked \(revert 1\)$/m);
+  assert.match(text, /^ {2}3f2a9c1e….*caught 0 · escapes 1 linked \(revert 1\)$/m);
+  assert.match(text, /^ {2}unrecord….*· escapes unknown: this session has no pass record to link to$/m);
 });
