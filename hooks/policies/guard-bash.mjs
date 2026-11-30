@@ -26,6 +26,14 @@ const RM_DANGEROUS = new Set([
   ".", "./*", "..", "../*", "$PWD", "${PWD}", "$(pwd)", "`pwd`",
 ]);
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
+// Names a shell can be given for the script file that is its own stdin.
+const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+// An argument known only at run time (`$FLAGS`, `$(…)`), which may expand to nothing.
+const MAY_VANISH = /^(?:[-+][a-zA-Z]*)?[$`]/;
+// A redirection operator starting at `<` or `>`: `>`, `>>`, `>&`, `>|`, `<&`, `<>`, zsh's `>!`.
+const REDIRECT_OP = /[<>](?:>(?!\())?(?:&(?!&)|(?<=>)\||!(?=\s|$))?/y;
+// Longest text a recycled `printf` format is expanded to.
+const PRINTF_LIMIT = 100_000;
 // A command substitution (`$(…)`, backticks, `<(…)`) that starts with a download.
 const DOWNLOAD_SUBST = /(?:\$\(|`|<\()\s*(?:\S*\/)?(?:curl|wget)\b/;
 
@@ -33,7 +41,7 @@ const DOWNLOAD_SUBST = /(?:\$\(|`|<\()\s*(?:\S*\/)?(?:curl|wget)\b/;
  * The rule table. `scope` says what `test` receives:
  * - "command":  the raw command string
  * - "pipeline": an array of segments joined by `|` (a pipeline between `&&`, `||`, `;`, `&`, newlines)
- * - "segment":  one simple command { cmd, args, words, heredocs, subs, viaXargs }, wrappers stripped
+ * - "segment":  one simple command { cmd, args, argv, readings, words, redirects, heredocs, subs, viaXargs }, wrappers stripped
  * Every test also gets `ctx`, whose `branch()` lazily reads the current git branch.
  * `id` is the rule's name in the metrics log (`harness stats`): keep it stable and free of the command.
  * @type {{ id: string, scope: "command"|"pipeline"|"segment", test: (x: any, ctx: Ctx) => boolean, reason: string }[]}
@@ -48,7 +56,10 @@ const RULES = [
         const targets = operands(s.args);
         // `echo / | xargs rm -rf`: the targets arrive on stdin from the previous command.
         const prev = pipeline[k - 1];
-        if (s.viaXargs && (prev?.cmd === "echo" || prev?.cmd === "printf")) targets.push(...operands(prev.args));
+        if (s.viaXargs && (prev?.cmd === "echo" || prev?.cmd === "printf")) {
+          // `xargs` removes backslashes itself: `echo '\/' | xargs rm -rf` deletes `/`.
+          targets.push(...operands(prev.args).map((t) => t.replace(/\\(.)/g, "$1")));
+        }
         return targets.some(isDangerousRmTarget);
       }),
     reason:
@@ -57,20 +68,18 @@ const RULES = [
   {
     id: "force-push-main",
     scope: "segment",
-    test: ({ cmd, args }, ctx) => {
-      const push = cmd === "git" && parsePush(args);
-      return !!push && pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.force || t.plus));
-    },
+    test: (segment, ctx) =>
+      pushes(segment).some((push) => pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.force || t.plus))),
     reason:
       "force-pushing to main/master rewrites shared history. Push to a feature branch and open a PR, or use `git revert` to undo commits on main.",
   },
   {
     id: "delete-main",
     scope: "segment",
-    test: ({ cmd, args }, ctx) => {
-      const push = cmd === "git" && parsePush(args);
-      return !!push && pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.delete || t.src === ""));
-    },
+    test: (segment, ctx) =>
+      pushes(segment).some((push) =>
+        pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.delete || t.src === "")),
+      ),
     reason: "deleting main/master on the remote breaks everyone using it. Delete feature branches only, and ask the user to change protected branches.",
   },
   {
@@ -86,11 +95,13 @@ const RULES = [
   {
     id: "run-download-in-shell",
     scope: "segment",
-    test: ({ cmd, args }) => {
+    test: ({ cmd, args, readings }) => {
       if (cmd === "eval" || cmd === "source" || cmd === ".") return args.some((a) => DOWNLOAD_SUBST.test(a));
       if (!SHELLS.has(cmd)) return false;
-      const script = shellScriptArg(args);
-      return (script !== null && DOWNLOAD_SUBST.test(script)) || args.some((a) => a.startsWith("<(") && DOWNLOAD_SUBST.test(a));
+      return (
+        shellScripts(readings).some((script) => DOWNLOAD_SUBST.test(script)) ||
+        args.some((a) => a.startsWith("<(") && DOWNLOAD_SUBST.test(a))
+      );
     },
     reason:
       "running a download through a shell runs unreviewed remote code. Download to a file, inspect it, then run it.",
@@ -211,74 +222,139 @@ function check(command, depth, ctx) {
 }
 
 /** Command lines a segment runs besides itself: substitutions, `bash -c`, `eval`, a heredoc fed to a shell. */
-function nestedCommands({ cmd, args, subs, heredocs }) {
+function nestedCommands({ cmd, args, readings, subs, heredocs }) {
   const out = [...subs];
   if (cmd === "eval") out.push(args.join(" "));
-  if (SHELLS.has(cmd)) {
-    const script = shellScriptArg(args);
-    if (script !== null) out.push(script);
-    out.push(...heredocs);
-  }
+  if (SHELLS.has(cmd)) out.push(...shellScripts(readings), ...heredocs);
   return out;
 }
 
 /**
  * Scripts that reach a shell on stdin without a heredoc: the text of an `echo`/`printf`
  * earlier in the pipeline (`echo 'rm -rf /' | bash`, also through `cat`/`tee`), or a
- * here-string (`bash <<< 'rm -rf /'`). Only a shell that reads stdin counts.
+ * here-string (`bash <<< 'rm -rf /'`). Only a shell that reads stdin counts; its
+ * redirections (`2>&1`, `> log`) say nothing about that.
  */
 function stdinScripts(pipeline, i) {
-  const { cmd, args } = pipeline[i];
+  const { cmd, argv, redirects } = pipeline[i];
   if (!SHELLS.has(cmd)) return [];
-  const hs = args.indexOf("<<<");
-  const own = hs === -1 ? args : args.slice(0, hs);
-  if (!shellReadsStdin(own)) return [];
-  const out = [];
-  if (hs !== -1 && hs + 1 < args.length) out.push(args[hs + 1]);
+  // After a here-string, a word that may vanish isn't taken for a script file: `bash <<< '…' $FLAGS`.
+  const hereAt = redirects.find((r) => r.op === "<<<")?.argAt ?? argv.length;
+  if (!shellReadsStdin(argv.filter((a, k) => k < hereAt || !MAY_VANISH.test(a)))) return [];
+  const out = redirects.filter((r) => r.op === "<<<" && r.target !== undefined).map((r) => r.target);
   // Walk back over pass-through stages: `echo '…' | cat | bash`.
   let j = i - 1;
   // `tee` copies stdin to stdout whatever files it names; `cat file` reads the file instead.
-  const passThrough = (seg) => seg.cmd === "tee" || (seg.cmd === "cat" && !seg.args.some((a) => !a.startsWith("-")));
+  // zsh sends a redirected `tee`'s output down the pipe too, so any `tee` passes the text on.
+  const passThrough = (seg) =>
+    seg.cmd === "tee" || (seg.cmd === "cat" && !redirectsStdout(seg) && !seg.argv.some((a) => !a.startsWith("-")));
   while (j > 0 && passThrough(pipeline[j])) j--;
   const prev = j >= 0 ? pipeline[j] : null;
-  if (prev && (prev.cmd === "echo" || prev.cmd === "printf") && !prev.words.some((w) => /^(?:1|&)?>>?(?!&1)/.test(w))) {
-    let words = prev.args.filter((a) => !/^-[neE]+$/.test(a));
-    if (words[0] === "--") words = words.slice(1);
-    // printf: the first word is a format. Check the format with its arguments filled in,
-    // and the arguments alone (`printf '%s' 'rm -rf /'`).
-    if (prev.cmd === "printf" && words[0]?.includes("%")) {
-      const [format, ...rest] = words;
-      let n = 0;
-      out.push(format.replace(/%(%|[sb])/g, (_, c) => (c === "%" ? "%" : (rest[n++] ?? ""))).replace(/(\\n)+$/, ""));
-      words = rest;
-    }
-    out.push(words.join(" ").replace(/(\\n)+$/, "").replace(/^\$/, ""));
-  }
+  if (prev && (prev.cmd === "echo" || prev.cmd === "printf") && !redirectsStdout(prev)) out.push(...printedTexts(prev));
   return out;
 }
 
 /**
- * Whether a shell's own arguments (before any `<<<`) leave it reading its script from stdin:
- * no `-c`, no `-n`, and either `-s` or no script file. Options that take a value
- * (`-o pipefail`, `-O extglob`, `+o`, `+O`) don't count as the script file.
+ * Whether a segment sends its stdout somewhere else (`> f`, `1>> f`, `&> f`, `>&2`), taken
+ * to mean nothing is piped. A redirection attached to the word before it (`'…'>f`) doesn't
+ * count: that text is still checked, since zsh pipes it as well.
+ */
+function redirectsStdout({ redirects }) {
+  return redirects.some(
+    ({ fd, op, target, glued }) =>
+      !glued && (fd === "&" || (op.startsWith(">") && (fd === "" || fd === "1") && !(op === ">&" && target === "1"))),
+  );
+}
+
+/**
+ * What an `echo`/`printf` may write, as far as it can be told from its words. Shells
+ * differ on whether `echo` expands `\n` (zsh and some `sh` do without `-e`), so its text
+ * is returned both as written and expanded; only `-E` rules the expansion out.
+ * @returns {string[]}
+ */
+function printedTexts({ cmd, argv }) {
+  const isFlag = (a) => /^-[neE]+$/.test(a);
+  let literal = false;
+  for (let k = 0; cmd === "echo" && k < argv.length && isFlag(argv[k]); k++) {
+    const last = argv[k].replaceAll("n", "").at(-1);
+    if (last !== "-") literal = last === "E";
+  }
+  let words = argv.filter((a) => !isFlag(a));
+  if (words[0] === "--") words = words.slice(1);
+  const out = [];
+  // printf: the first word is a format. Check the format with its arguments filled in,
+  // and the arguments alone (`printf '%s' 'rm -rf /'`).
+  const formatted = cmd === "printf" && words[0]?.includes("%");
+  if (formatted) {
+    const [format, ...rest] = words;
+    out.push(fillFormat(expandNewlines(format), rest));
+    words = rest;
+  }
+  let text = words.join(" ");
+  while (text.endsWith("\\n")) text = text.slice(0, -2); // a loop: a `(\\n)+$` regex backtracks
+  text = text.replace(/^\$/, "");
+  out.push(text);
+  // `%s` writes its argument as is; `%b` is expanded by `fillFormat`.
+  if (!formatted && !literal) out.push(expandNewlines(text));
+  return [...new Set(out)];
+}
+
+/** `\n` becomes a new line and `\\` a backslash, as `printf` and an expanding `echo` do. */
+function expandNewlines(text) {
+  return text.replace(/\\([\\n])/g, (_, c) => (c === "n" ? "\n" : "\\"));
+}
+
+/** A `printf` format with `%s`/`%b` filled in, reused while arguments remain, as printf does. */
+function fillFormat(format, args) {
+  let out = "";
+  let n = 0;
+  let used;
+  do {
+    used = n;
+    out += format.replace(/%([%sb])/g, (_, c) => {
+      if (c === "%") return "%";
+      const arg = args[n++] ?? "";
+      return c === "b" ? expandNewlines(arg) : arg;
+    });
+  } while (n > used && n < args.length && out.length < PRINTF_LIMIT);
+  return out;
+}
+
+/**
+ * Whether a shell's own arguments (redirections excluded) leave it reading its script from
+ * stdin: no `-c`, no `-n`, and either `-s`, no script file or a script file that is stdin
+ * (`/dev/stdin`). `-` ends the options like `--`, and a `#` comment ends the arguments.
+ * Options that take a value (`-o pipefail`, `-O extglob`, `+o`, `+O`, `--rcfile x`) don't
+ * count as the script file.
  */
 function shellReadsStdin(own) {
   let explicitStdin = false;
   let sawFile = false;
   for (let k = 0; k < own.length; k++) {
     const a = own[k];
-    if (a === "--") { sawFile = sawFile || k + 1 < own.length; break; }
+    if (a.startsWith("#")) break;
+    if (a === "--" || a === "-") {
+      const file = own[k + 1];
+      sawFile = file !== undefined && !file.startsWith("#") && !STDIN_PATHS.has(file);
+      break;
+    }
     if (/^[-+][a-zA-Z]+$/.test(a)) {
       if (a[0] === "-" && /[cn]/.test(a)) return false;
       if (a[0] === "-" && a.includes("s")) explicitStdin = true;
       if (/[oO]/.test(a)) k++; // takes a value
       continue;
     }
+    if (a === "--rcfile" || a === "--init-file") k++; // takes a value
     if (a.startsWith("--")) continue; // --login, --norc, …
-    sawFile = true;
+    sawFile = !STDIN_PATHS.has(a);
     break;
   }
   return explicitStdin || !sawFile;
+}
+
+/** The `-c` scripts a shell may run, over each way its redirections can be read. */
+function shellScripts(readings) {
+  return [...new Set(readings.map(shellScriptArg))].filter((script) => script !== null);
 }
 
 /** The script string of `sh -c '…'` (any flag cluster containing `c`, e.g. `-lc`), or null. */
@@ -288,8 +364,16 @@ function shellScriptArg(args) {
 }
 
 /**
- * @typedef {{ words: string[], heredocs: string[], subs: string[] }} RawSegment
- * @typedef {RawSegment & { cmd: string | null, args: string[], viaXargs: boolean }} Segment
+ * @typedef {{ fd: string, op: string, glued?: boolean, target?: string, argAt?: number }} Redirect
+ *   `fd` is `""`, digits or `&`; `glued` means nothing separates it from the word before;
+ *   `argAt` counts the words of `argv` before it
+ * @typedef {{ words: string[], redirects: Map<number, Redirect>, heredocs: string[], subs: string[] }} RawSegment
+ *   `redirects` is keyed by the index in `words` of the word that holds the operator
+ * @typedef {{ words: string[], heredocs: string[], subs: string[], redirects: Redirect[],
+ *   cmd: string | null, args: string[], argv: string[], readings: string[][], viaXargs: boolean }} Segment
+ *   `args` is every word after the command; `argv` leaves out redirections and their targets.
+ *   `readings` is `argv`, plus bash's version where it differs: bash passes the word after
+ *   `>!` to the command, while zsh (and `argv`) takes it as the file
  */
 
 /**
@@ -297,7 +381,8 @@ function shellScriptArg(args) {
  * are removed from words, and separators inside quotes are ordinary text.
  * Command substitutions (`$(…)`, backticks, `<(…)`) stay in their word and
  * are also recorded in `subs`, so they're checked as commands of their own.
- * Heredoc bodies are attached to the segment that reads them.
+ * An unquoted redirection starts a word of its own (`bash>log` is `bash`, `>log`)
+ * and is noted in `redirects`. Heredoc bodies are attached to the segment that reads them.
  * @returns {Segment[][]}
  */
 function parse(command) {
@@ -308,15 +393,39 @@ function parse(command) {
   /** @type {{ delim: string, strip: boolean, seg: RawSegment }[]} */
   let pendingHeredocs = [];
   let word = null;
+  /** @type {Redirect | null} the redirection the current word holds */
+  let redirect = null;
   let quote = null;
   const append = (s) => (word = (word ?? "") + s);
   const flush = () => {
-    if (word !== null) seg.words.push(word);
+    if (word !== null) {
+      if (redirect) seg.redirects.set(seg.words.length, redirect);
+      seg.words.push(word);
+    }
     word = null;
+    redirect = null;
+  };
+  // Whether the current word is an unquoted file descriptor number just before index `i`.
+  const isFd = (i) => word !== null && !redirect && /^\d+$/.test(word) && command.slice(i - word.length, i) === word;
+  // Take the file descriptor before the operator at `i`, or end the word attached to it.
+  const takeFd = (i) => {
+    const glued = word !== null && !isFd(i);
+    if (glued) flush();
+    const fd = word ?? "";
+    word = null;
+    return { fd, glued };
+  };
+  /** A redirection whose operator (`<` or `>`) is at `i`; returns the operator's last index. */
+  const redirection = (i, prefix) => {
+    REDIRECT_OP.lastIndex = i;
+    const [op] = REDIRECT_OP.exec(command);
+    redirect = { ...prefix, op };
+    word = prefix.fd + op;
+    return i + op.length - 1;
   };
   const newSegment = () => {
     flush();
-    seg = { words: [], heredocs: [], subs: [] };
+    seg = { words: [], redirects: new Map(), heredocs: [], subs: [] };
     pipeline.push(seg);
   };
   const newPipeline = () => {
@@ -341,7 +450,11 @@ function parse(command) {
       else append(c);
     } else if (quote === '"') {
       if (c === '"') quote = null;
-      else if (c === "\\" && next !== undefined) append(command[++i]);
+      else if (c === "\\" && next !== undefined && '$`"\\\n'.includes(next)) {
+        // Only these are escaped inside double quotes; `"a\nb"` keeps its backslash.
+        i++;
+        if (next !== "\n") append(next);
+      }
       else if ((c === "$" && next === "(") || c === "`") i = substitution(i);
       else append(c);
     } else if (c === "'" || c === '"') {
@@ -354,8 +467,9 @@ function parse(command) {
       i = substitution(i);
     } else if (c === "<" && next === "<" && command[i + 2] === "<") {
       // A here-string: keep `<<<` as one token so the word after it stays in the command.
+      redirect = { ...takeFd(i), op: "<<<" };
+      word = "<<<";
       flush();
-      seg.words.push("<<<");
       i += 2;
     } else if (c === "<" && next === "<") {
       const header = readHeredocHeader(command, i + 2);
@@ -364,9 +478,11 @@ function parse(command) {
         i++;
         continue;
       }
-      flush();
+      takeFd(i);
       pendingHeredocs.push({ ...header, seg });
       i = header.end - 1;
+    } else if (c === "<" || c === ">") {
+      i = redirection(i, takeFd(i));
     } else if (c === "\n") {
       flush();
       if (pendingHeredocs.length) {
@@ -391,7 +507,11 @@ function parse(command) {
     } else if (c === "&") {
       const prev = command[i - 1];
       if (next === "&") (i++, newPipeline());
-      else if (prev === ">" || prev === "<" || next === ">") append(c); // 2>&1, &>file
+      else if (next === ">" && command[i + 2] !== "(") {
+        const glued = word !== null;
+        flush();
+        i = redirection(i + 1, { fd: "&", glued }); // &>file, &>>file
+      } else if (prev === ">" || prev === "<" || next === ">") append(c);
       else newPipeline();
     } else if (c === ";" || c === "(" || c === ")") {
       newPipeline();
@@ -403,7 +523,7 @@ function parse(command) {
   }
   flush();
 
-  return pipelines.map((p) => p.map(toSegment).filter((s) => s.cmd !== null || s.subs.length || s.heredocs.length)).filter((p) => p.length);
+  return pipelines.map((p) => p.map(toSegment).filter((s) => s.cmd !== null || s.subs.length || s.heredocs.length || s.redirects.length)).filter((p) => p.length);
 }
 
 /** Index of the `)` (or backtick) closing the substitution that starts at `i`. */
@@ -463,9 +583,36 @@ function readHeredocBody(command, pos, { delim, strip }) {
   return { text: lines.join("\n"), end: pos };
 }
 
-/** Strip wrappers (sudo, env, timeout, xargs, VAR=x, …) and split into command name and args. */
+/**
+ * Strip redirections before the command and wrappers (sudo, env, timeout, xargs, VAR=x, …),
+ * and split into command name and args.
+ * @param {RawSegment} raw @returns {Segment}
+ */
 function toSegment(raw) {
-  const { words } = raw;
+  /** @type {number[]} where the words that aren't redirections sit in `raw.words` */
+  const at = [];
+  /** @type {number[]} the same as bash reads them: the word after `>!` is one of them */
+  const bashAt = [];
+  const redirects = [];
+  for (let k = 0; k < raw.words.length; k++) {
+    let r = raw.redirects.get(k);
+    if (!r) {
+      at.push(k);
+      bashAt.push(k);
+      continue;
+    }
+    r = { ...r, argAt: at.length };
+    const attached = raw.words[k].slice(raw.words[k].indexOf(r.op) + r.op.length);
+    const separate = r.op === "<<<" || attached === "";
+    // `> log`: the target is the next word, unless that is another redirection.
+    if (!separate) redirects.push({ ...r, target: attached });
+    else if (k + 1 < raw.words.length && !raw.redirects.has(k + 1)) {
+      redirects.push({ ...r, target: raw.words[++k] });
+      if (r.op.endsWith("!")) bashAt.push(k);
+    } else redirects.push(r);
+  }
+  const words = at.map((k) => raw.words[k]);
+  const base = { words: raw.words, heredocs: raw.heredocs, subs: raw.subs, redirects };
   let viaXargs = false;
   let i = 0;
   while (i < words.length) {
@@ -483,8 +630,12 @@ function toSegment(raw) {
       if (wrapper === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
     } else break;
   }
-  if (i >= words.length) return { ...raw, cmd: null, args: [], viaXargs };
-  return { ...raw, cmd: basename(words[i]), args: words.slice(i + 1), viaXargs };
+  if (i >= words.length) return { ...base, cmd: null, args: [], argv: [], readings: [[]], viaXargs };
+  for (const r of redirects) r.argAt -= i + 1; // from words before it to `argv` words before it
+  const argv = words.slice(i + 1);
+  const bashArgv = bashAt.filter((k) => k > at[i]).map((k) => raw.words[k]);
+  const readings = bashArgv.length > argv.length ? [argv, bashArgv] : [argv];
+  return { ...base, cmd: basename(words[i]), args: raw.words.slice(at[i] + 1), argv, readings, viaXargs };
 }
 
 function isRecursiveForce(args) {
@@ -545,6 +696,11 @@ function parsePush(args) {
   }
   push.refspecs = positional.slice(1); // the first positional is the remote
   return push;
+}
+
+/** The pushes a segment may run, over each way its redirections can be read. */
+function pushes({ cmd, readings }) {
+  return cmd === "git" ? readings.map(parsePush).filter((push) => push !== null) : [];
 }
 
 /**
