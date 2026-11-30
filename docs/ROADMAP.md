@@ -26,7 +26,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
 | guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ✅ |
 | session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ✅ |
-| monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ⬜ |
+| monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ✅ |
 | escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
 
 ## 0. Scaffold and design sketch ✅
@@ -186,12 +186,12 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] The pass fingerprint accounts for the session's scope, so a mid-session commit can't be skipped as unchanged
 - [x] Table-driven tests against temp git repos; README, CHANGELOG and rationale
 
-## monorepo-gaps: workspaces, root dependencies and solution tsconfig ⬜
+## monorepo-gaps: workspaces, root dependencies and solution tsconfig ✅
 
-- [ ] Find packages from workspace globs: `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` and `go.work` (stdlib only), including packages deeper than the current layout reaches
-- [ ] Packages inherit the root's tool dependencies (e.g. eslint only in the root `devDependencies`), not just lockfiles and tool configs
-- [ ] Solution-style `tsconfig.json` (`references`): propose a typecheck that checks the referenced projects (such as `tsc -b`) without writing files into the tree, or say in `notes` why none is proposed
-- [ ] Table-driven fixtures, including single-stack and current monorepo layouts (no regression); README, CHANGELOG and rationale
+- [x] Find packages from workspace globs: `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` and `go.work` (stdlib only), including packages deeper than the current layout reaches
+- [x] Packages inherit the root's tool dependencies (e.g. eslint only in the root `devDependencies`), not just lockfiles and tool configs
+- [x] Solution-style `tsconfig.json` (`references`): propose a typecheck that checks the referenced projects (such as `tsc -b`) without writing files into the tree, or say in `notes` why none is proposed
+- [x] Table-driven fixtures, including single-stack and current monorepo layouts (no regression); README, CHANGELOG and rationale
 
 ## escape-tracking: what got past the gate ⬜
 
@@ -868,3 +868,36 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - **`stats` caught (blocking).** A batched timeout was logged as `timeout` and counted as a failure caught. It is now logged as `not-run`, and `stats` shows the stage as `did not run`.
 - Known gaps, README and rationale say plainly that a hang inside a split list is allowed. The CHANGELOG no longer says `verify` is unchanged, only that it picks files as before.
 - Verified: `npm test` 783/783. The reviewer's `probe3.mjs` blocks the mixed-entry hang and counts only the test failure as caught.
+
+### monorepo-gaps: workspaces, root dependencies and solution tsconfig (2026-11-30)
+
+**Shipped**
+- `lib/workspaces.mjs`: the directories listed by a root `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` and `exclude`, and `go.work`, parsing only that part of each format. `*`, `?`, `**` and `!` exclusions; one walk with caps (100 patterns per list, depth 8, 5,000 directories, 400 matches, 1 MiB per file); no symlinks, `..` or absolute paths; unreadable syntax, unsupported patterns and missing literal paths become notes. Detection adds these directories to the layout's.
+- Root tool dependencies: a package without its own lockfile, tool or same-named script gets the root's eslint, Biome, Prettier, Vitest or Jest. The entry is left out when the root's command for that stage is proposed too.
+- `lib/tsconfig.mjs` and `typecheckPlan`: for a solution-style config (`files: []` or `include: []` plus `references`), one `tsc --noEmit --composite false --incremental false [--declaration true] -p <config>` per referenced project that references nothing itself, nested solutions followed (at most 50); the rest are named in notes. A root solution's typecheck covers only the packages whose configs it checks.
+- Under a solution root and in workspace-only packages, a typecheck writes nothing or isn't proposed. Elsewhere a `composite` or `incremental` config gets a note with the quiet flags.
+- Detection reads manifests only inside the project, and a package's Rust edition search stops at the project root.
+- `harness-init` skill, README, CHANGELOG and rationale.
+- PR #20 leftovers: the CHANGELOG states the half-limit exception for unsplit timeouts, the rationale no longer says `verify` is unchanged, and the "did not run" stats test uses a 5 s stage limit instead of 1 s.
+
+**Verified**
+- `npm test`: 932/932 passing. New table-driven tests are in `test/workspaces.test.mjs` and `test/tsconfig.test.mjs` (discovery per format, unparsable input, symlinks and outside paths, caps, long malformed inputs under 3 s, inheritance, solution layouts, monorepo coverage, and a stub `tsc` receiving the arguments through `npx`).
+- `tsc` behaviour: TypeScript 5.6.3 and 5.9.3, already installed in other local projects, run on fixtures in a temporary directory; nothing was installed. The proposed commands for a Vite-style solution and a deep `composite` workspace package were then run through `runStage` with each: they passed on good code, failed with TS2322 on a bad line and wrote no file.
+- The proposals for this repo and two other local projects are identical before and after (verify, packages and notes).
+
+**Changes from the sketch**
+- `tsc -b` isn't proposed: it writes build output, and `-b --noEmit` still writes `.tsbuildinfo`.
+- The parsers are in two new modules, not in `lib/detect.mjs`.
+- Inherited entries are dropped when the root covers them, so the default proposal for an existing layout doesn't run anything twice.
+- `tsc --noEmit` on a solution config was already proposed and checked nothing; it is replaced.
+
+**Known gaps**
+- Workspace files below the root aren't read. Cargo path dependencies that are members implicitly aren't found. An excluded directory the layout finds is still proposed. Wildcards skip directories such as `bin`, `out` and `vendor`, silently.
+- A project that references other projects isn't type-checked by a solution's command, nor as a package under a solution root or listed only by a workspace file. Under a solution root this also drops a `tsc --noEmit` that was proposed before and may have worked once the references were built.
+- `extends` through a package name isn't followed, so `composite` may go unseen (a note says to add `--declaration true` on TS5069).
+- A solution-style `tsconfig.json` at a root with no `package.json`, and solutions under another file name, aren't looked at.
+- Non-solution configs that were already proposed keep `tsc --noEmit`, which writes `.tsbuildinfo` when `composite` or `incremental`, and fails on unbuilt references.
+- A solution's command checks every listed project on any TypeScript change, under one stage time limit; with many projects it is long in `CLAUDE.md` and the session context. In a package, a change in a referenced project outside its directory doesn't run it.
+- TypeScript 6 and 7 weren't tried. Neither were `pnpm exec` or `yarn` finding a root-installed tool from a package, or a real workspace project.
+- The Rust edition search for the project root itself still reads parent directories above the project, as before.
+

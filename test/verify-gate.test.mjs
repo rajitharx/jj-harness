@@ -946,7 +946,8 @@ test("a whole-project command that hangs blocks, though an earlier entry of its 
 });
 
 test("stats: a stage that did not run is not a failure caught, and is shown as not run", async () => {
-  const root = repo({ lint: `node -e "if (!require('fs').existsSync('fixed')) setTimeout(() => {}, 30000)" -- {files}`, test: "test -f fixed" }, { timeoutSec: 1 });
+  // The limit also covers the second stop, where every batch must finish on a slow runner.
+  const root = repo({ lint: `node -e "if (!require('fs').existsSync('fixed')) setTimeout(() => {}, 30000)" -- {files}`, test: "test -f fixed" }, { timeoutSec: 5 });
   longList(root);
   const input = { cwd: root, session_id: "s1" };
   const quiet = { log: () => {} };

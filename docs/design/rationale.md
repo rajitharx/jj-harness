@@ -23,7 +23,7 @@ After that the user does nothing different. The hooks run on their own. Skills a
 - **Fail open**: if a policy crashes, it logs to stderr and allows. A broken harness must never brick a session. Guards are the exception: they are unit-tested and nearly pure. The only I/O is `guard-bash` reading `.git/HEAD` to find the current branch, and it allows the command if that read fails.
 - **Zero dependencies**: Node ≥22 stdlib only, so installing the plugin never runs `npm install`.
 - **Related tests only**: the Stop gate checks what changed, not the whole suite. Any `verify.*` command may contain `{files}` (the shell-quoted changed files; which count is each caller's choice, see "Scoping the gate to the session") or `{dirs}` (their directories), which `lib/verify.mjs` substitutes; with nothing to pass, that stage is skipped. An entry may be `{ "run", "files": [globs] }`: only matching changed files reach the command, and it is skipped when none match, so docs and config changes never reach strict tools. Commands without a placeholder, such as typecheck, run as written, and `format` gets the edited path appended. A command built from a list is kept under 100,000 bytes (Linux caps one `sh -c` argument at 128 KiB), so a longer list runs in batches under the stage's one time limit.
-- **Detection is code, not prose**: `lib/detect.mjs` turns a project's manifests into proposed commands (`vitest related --run {files}`, `jest --findRelatedTests {files}`, `go test {dirs}`, `pytest --testmon`, …) and notes where a stack has no related-test mode. It reads files only, and table-driven fixture tests pin it down. Within one directory, multiple stacks aren't merged (one entry has one filter); the first stack with commands wins and the rest are reported. Across directories they are: the root and each package (an immediate subdirectory, or a child of `apps/`, `packages/` or `services/`, holding a manifest) contribute their own commands, and a package's commands carry its path as `cwd`. .NET (`*.sln`, `*.slnx`, `*.csproj`) is a stack like the others.
+- **Detection is code, not prose**: `lib/detect.mjs` turns a project's manifests into proposed commands (`vitest related --run {files}`, `jest --findRelatedTests {files}`, `go test {dirs}`, `pytest --testmon`, …) and notes where a stack has no related-test mode. It reads files only, inside the project, and table-driven fixture tests pin it down. Within one directory, multiple stacks aren't merged (one entry has one filter); the first stack with commands wins and the rest are reported. Across directories they are: the root and each package (an immediate subdirectory, a child of `apps/`, `packages/` or `services/`, or a directory a root workspace file lists, holding a manifest) contribute their own commands, and a package's commands carry its path as `cwd`. .NET (`*.sln`, `*.slnx`, `*.csproj`) is a stack like the others.
 - **A small CLI for the skills**: `bin/harness.mjs init [--write] [--force-config] [--packages <paths>]` and `verify [--all | --base <ref>]`. Skills reach it through their base directory (`<skill base dir>/../../bin/harness.mjs`), so the deterministic parts (detection, merging the `CLAUDE.md` marker block, running the checks) are tested code, and the skills keep only the judgement: confirming commands, asking the user, reporting. `verify` runs through the same `runStage` as the Stop gate, on `changedFiles(root, base?)` from `lib/git.mjs`, where `--base` adds the branch's committed changes (`<base>...HEAD`) so committed work can be checked. The gate starts from the same list and narrows it to the session (below).
 
 - **Agents are prompts with least-privilege tools**: `reviewer` gets `Read, Grep, Glob, Bash` and must verify each finding before reporting it, and `test-writer` gets an explicit list without network tools. Skills reference them as `harness:<name>`, and a test checks that every reference resolves.
@@ -54,7 +54,7 @@ The gate's question changed from "what differs from `HEAD`?" to "what did this s
 - *One file per session*, `.harness/state/sessions/<sha256 of the id>.json`, created by hard-linking a finished temp file, so concurrent sessions never read-modify-write anything shared and a second SessionStart can't overwrite. At most 50 are kept, least recently used first; an evicted session falls back.
 - *The fingerprint hashes the session id when the list is scoped.* Two sessions start from different trees, so the same short list (one deleted file, say) can stand for different work, and a pass in one mustn't silence the other. Within a session, committing already-checked content leaves the list and its mtimes alone, so nothing re-runs.
 - *Metrics.* Coverage's denominator is now the session's files; the number left out is recorded beside it, so 100% can't be read as "everything uncommitted". A stop with nothing in scope records nothing, like a clean tree did, so it doesn't replace the last real run's coverage.
-- *`verify` is unchanged*: it is the way to check everything uncommitted.
+- *`verify` picks files as before*: it is the way to check everything uncommitted. It does share the batching of long lists below.
 
 **Large and unrunnable checks** (from the PR #20 review). Scoping made very long lists routine: one branch switch can put thousands of files in scope for the rest of the session. Two ways out were to give up on long lists (allow, and say nothing ran) or to batch them. Batching was chosen, because it still checks everything; its cost is that a command runs more than once. Separately, a block is only useful when the agent can act on it, so a command that can't be started, or a batched list that runs out of time, is reported as `notRun`: the gate allows, says so and records no pass, while `verify` still exits 1. This is a real hole: **a command that hangs inside a split list is allowed**, with the notice, not blocked. A command that wasn't split and times out still blocks, because a hanging test looks the same. In a stage with several entries the timed-out one decides; the exception is when split entries before it used over half of the shared limit, since it then never had a fair run. Since an over-checked file may be someone else's, a block reason puts the warnings (`HEAD` moved, files left out) before the command and output and budgets the output, so the cap can't cut them.
 
@@ -74,9 +74,44 @@ Three things outside code can depend on, each kept small:
 - *Semantics.* With `cwd`, only changed files below it count, and they are made relative to it before the `files` globs, `{files}` and `{dirs}` are applied. The filter is therefore written as if the package were the repo (`**/*.ts`), which is what detection reuses per stack and what a human editing the config expects. A command with a `cwd` and no placeholder (`dotnet test`) runs only when something below it changed, which a bare `dotnet test` in a shell loop could not do.
 - *.NET has no related-test mode.* `dotnet test` is proposed (it is what the project runs), but the note says it runs the whole suite when any `.cs`, `.csproj`, `.razor` or props/targets file changes, and the skill asks before keeping it. This is the same rule as for Rust, with the opposite default: the user named `dotnet test` as the command, so it is proposed and flagged, not silently decided and not silently omitted.
 - *`init --packages`.* The skill has to ask which packages the gate should check. Removing entries from several arrays in `config.json` by hand is easy to get wrong, so `init` takes `--packages a,b` and detection filters instead. The package list is also printed (`packages`) so the question has something to ask about.
-- *Root and packages together.* A root project's commands have no `cwd` and see every file. So a package whose primary stack is the root's, and whose stages the root also proposes (a nested `e2e/` or `fuzz/` project, the `src/` and `tests/` projects of a root solution) is left out by default, with a note saying so: proposing it would run the same checks twice, and for `dotnet test` that means the whole suite once per project. This also keeps a single-stack repo's proposal what it was before packages existed. An explicit `--packages` is taken as given, so the user can still add such a package, and then gets a "may run twice" note. A package inherits only its lockfile and tool configs (eslint, prettier, biome) from the root, because those are found by walking up.
+- *Root and packages together.* A root project's commands have no `cwd` and see every file. So a package whose primary stack is the root's, and whose stages the root also proposes (a nested `e2e/` or `fuzz/` project, the `src/` and `tests/` projects of a root solution) is left out by default, with a note saying so: proposing it would run the same checks twice, and for `dotnet test` that means the whole suite once per project. This also keeps a single-stack repo's proposal what it was before packages existed. An explicit `--packages` is taken as given, so the user can still add such a package, and then gets a "may run twice" note. A package inherits its lockfile, tool configs (eslint, prettier, biome) and, since `monorepo-gaps`, tool dependencies from the root, because those are found by walking up.
 
 The object form is the costliest addition, since every user config can now hold it. It's justified because without it `{files}` hands `README.md` to eslint, pytest or `go vet`, and the only alternative was asking every tool to tolerate arbitrary paths. The CLI is the cheapest way to keep detection and file merging testable instead of leaving them as instructions the model re-derives on each run.
+
+## Workspaces, root tools and solution `tsconfig.json`
+
+Three places where a monorepo's proposal was incomplete or wrong. The decisions were made during an unattended run and are the user's to reverse.
+
+**Workspace files**
+
+- *Union, never a filter.* The directories a root workspace file lists are added to the ones the layout finds. Restricting packages to the workspace would drop ones already proposed, such as a Go tool beside a pnpm workspace. So an `exclude` or `!` pattern only limits what that file adds.
+- *A parser per format, for the list only.* With no dependencies, YAML, TOML and `go.work` are read just far enough to find the list. Everything else is a note naming the line or pattern. A guessed directory would become a `cwd` in the config; a missing one is visible in `packages`.
+- *One walk, no regexes.* Patterns are matched segment by segment while walking only directories some pattern can still reach, with caps on patterns, depth (8), directories read (5,000) and matches (400). Compiling project text to a regex (as `lib/glob.mjs` does for the user's own globs) could backtrack badly. `..`, absolute paths and symlinks are never followed, and a file or manifest that links outside the project isn't read.
+- *The cap of 40 packages* keeps layout packages first, so listing more in a workspace can't push out one proposed before.
+
+**Root tool dependencies**
+
+- *Only where the package says nothing.* A tool is inherited when the package has none of its own for that stage, no script named for the stage (an `ng test` package doesn't use the root's Jest) and no lockfile of its own (it installs separately).
+- *Never twice.* The root's commands have no `cwd` and see every file, and a root that lists a tool always proposes its stage. So an inherited entry is proposed only when the root's isn't, which in practice means `--packages` without the root. Proposing it always would have doubled lint and format in every such repo. An inherited command also doesn't make `node` the primary stack over a package's own Python or Go commands.
+
+**Solution-style `tsconfig.json`**
+
+The old proposal, `tsc --noEmit`, exits 0 on a solution config whatever the code says. The roadmap suggested `tsc -b`. Run against real TypeScript 5.6.3 and 5.9.3 (installed in other local projects; fixtures in a temporary directory):
+
+| Command | Result |
+| ------- | ------ |
+| `tsc --noEmit` on the solution | passes with a type error present |
+| `tsc -b` | writes `.js`, `.d.ts` and `.tsbuildinfo` |
+| `tsc -b --noEmit` | still writes `.tsbuildinfo`; fails (TS6310) when one project references another |
+| `tsc --noEmit -p <project>` | writes `.tsbuildinfo` when the project is `composite` or `incremental` |
+| the same with `--composite false --incremental false` | writes nothing; TS5069 if `composite` was all that allowed `declarationMap`, `emitDeclarationOnly` or `isolatedDeclarations`, fixed by `--declaration true` |
+| the same on a project that imports from a referenced one | TS6305: the referenced output isn't built |
+
+So the command checks each referenced project that has no references of its own, with those flags (`--declaration true` when `composite` is set, which `composite` implies anyway), and the rest are named as unchecked. Checking some projects was preferred to proposing nothing; the note keeps the gap visible. Building into a temporary directory was rejected: it needs a generated config in or around the tree and a cleanup step.
+
+**What stays as it was.** An existing `tsc --noEmit` proposal for a non-solution config is unchanged even when it writes a `.tsbuildinfo` (`incremental` is common in Next.js projects, where the file is ignored by git); a note offers the quiet flags. The commands that are new, for packages only a workspace file lists and for packages under a solution root, write nothing or aren't proposed.
+
+**Modules.** Parsing lives in `lib/workspaces.mjs` and `lib/tsconfig.mjs`, which get file access as functions from `lib/detect.mjs`. That keeps the "inside the project" rule in one place and `detect.mjs` readable.
 
 ## Synthesis decision
 
@@ -108,9 +143,8 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 
 Do the remaining steps in this order (checklists in [the roadmap](../ROADMAP.md)):
 
-1. `monorepo-gaps` (follow-up 6)
-2. `escape-tracking` (follow-up 1)
-3. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
+1. `escape-tracking` (follow-up 1)
+2. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
 
 The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
 
@@ -121,7 +155,7 @@ Follow-ups, from the ROADMAP known gaps (their numbers are kept because the comp
 3. ~~**Scope the Stop gate to the session's own changes.**~~ Done: see "Scoping the gate to the session". Still open: commits that left the checked-out tree aren't checked, a fallback session misses mid-session commits, and a large change set that fits in one command can still time a stage out on every turn.
 4. ~~**Close the cheapest guard gaps**~~ Done: scripts piped or here-stringed into a shell are checked, `allowPaths` exempts exact paths such as `.env.example`, and `**/.git/**` is protected.
 5. ~~**Fit Claude Code's 10,000-character hook-string cap.**~~ Done: `runHook` caps reasons and context at 9,500 characters. The reference doesn't say whether `reason` shares the cap, so it uses the same limit. A monorepo's session context is still the likeliest to approach it.
-6. **Monorepo gaps**: packages are found one or two levels down only, and not from workspace globs (`pnpm-workspace.yaml`, `workspaces`, Cargo or Go workspaces); the root's tool dependencies aren't inherited by packages (only lockfiles and tool configs are); and there is no per-package `tsc -b` for solution-style `tsconfig.json`.
+6. ~~**Monorepo gaps**~~ Done: see "Workspaces, root tools and solution `tsconfig.json`". `tsc -b` isn't proposed, because it writes files. Still open: workspace files below the root aren't read, and projects that reference other projects aren't type-checked.
 7. ~~**Second test runners**~~ Done: `harness-init` notes a `test` script that starts a runner other than the proposed one. A single runner whose config matches only some test files still goes unnoticed.
 8. **Plugin icon** (`ICON_MISSING`): waits until a public-directory submission is planned.
 9. ~~**Guard redirects**~~ Done: `bash -`, redirects on a shell that reads a script and a literal `\n` in `printf` or `echo` text no longer get past the piped-script check. The push rules also ignore redirections now, so `git push -f origin 2>&1` on `main` is blocked. What still gets past is in the `guard-redirects` known gaps; the notable one is zsh piping past a producer's redirect.
