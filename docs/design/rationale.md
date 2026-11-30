@@ -79,18 +79,29 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 ## Open questions and risks
 
 - ~~Should the Stop gate run the full test suite, or only tests related to changed files?~~ Decided in step 3: only related files, through `{files}`.
-- Should guard-bash also confirm `git push` to non-protected branches, or only deny force-push to main?
-- Do we also want Cursor/Codex adapters for the skills, or is Claude Code the only target?
+- ~~Should guard-bash also confirm `git push` to non-protected branches, or only deny force-push to main?~~ Decided by default on 2026-11-30, during an unattended run, and reversible by the user: no confirmation for pushes to non-protected branches (the status quo).
+- ~~Do we also want Cursor/Codex adapters for the skills, or is Claude Code the only target?~~ Decided by default on 2026-11-30, during an unattended run, and reversible by the user: Claude Code is the only target, with no Cursor or Codex adapters for now.
 
 ## Next implementation step
 
-After `stats`: see the ROADMAP known gaps. Top follow-ups:
+Do the remaining steps in this order (checklists in [the roadmap](../ROADMAP.md)):
 
-1. **Track escapes.** `stats` can say what the checks covered and caught, but not what got past them. Link problems found later (a failing CI run on the PR, a reviewer's finding, a revert or fix-up commit within N days) back to the session or the tree fingerprint that passed the gate, so "coverage" can be set against "escapes". The gate already records the fingerprint of each pass for this; it needs a source for the later events (`gh` for CI and reviews, `git log` for reverts) and a place to store them. Until then, don't read coverage as quality.
+1. `guard-redirects` (follow-up 9 below)
+2. `session-scope-gate` (follow-up 3)
+3. `monorepo-gaps` (follow-up 6)
+4. `escape-tracking` (follow-up 1)
+5. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
+
+The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
+
+Follow-ups, from the ROADMAP known gaps (their numbers are kept because the completion log cites them):
+
+1. **Track escapes.** `stats` can say what the checks covered and caught, but not what got past them. Link problems found later (a failing CI run on the PR, a reviewer's finding, a revert or fix-up commit within N days) back to the gate pass that covered the change, so "coverage" can be set against "escapes". The fingerprint the gate records for each pass hashes paths, mtimes, sizes and commands, so it can't be matched to a commit: more has to be recorded at pass time. It also needs a source for the later events (`gh` for CI and reviews, `git log` for reverts) and a place to store them. Until then, don't read coverage as quality.
 2. **Finish the dogfood.** On a real monorepo (OnLah), the gate, format-on-edit, `harness:test-writer`, `harness:reviewer` and the `review`, `verify`, `stats`, `plan` and `handoff` skills have run (see the ROADMAP's `dogfood-monorepo` entry). Still to try: `/harness:ship`, `harness-init` as a skill, and an interactive session. Open from it: file filters that miss non-source files tests read, and test commands that may fail where dependencies aren't installed (untried).
 3. **Scope the Stop gate to the session's own changes.** It checks everything uncommitted, including work from before the session, and misses work committed mid-turn. A SessionStart snapshot of the dirty set and `HEAD` would fix both.
 4. ~~**Close the cheapest guard gaps**~~ Done: scripts piped or here-stringed into a shell are checked, `allowPaths` exempts exact paths such as `.env.example`, and `**/.git/**` is protected.
 5. ~~**Fit Claude Code's 10,000-character hook-string cap.**~~ Done: `runHook` caps reasons and context at 9,500 characters. The reference doesn't say whether `reason` shares the cap, so it uses the same limit. A monorepo's session context is still the likeliest to approach it.
 6. **Monorepo gaps**: packages are found one or two levels down only, and not from workspace globs (`pnpm-workspace.yaml`, `workspaces`, Cargo or Go workspaces); the root's tool dependencies aren't inherited by packages (only lockfiles and tool configs are); and there is no per-package `tsc -b` for solution-style `tsconfig.json`.
 7. ~~**Second test runners**~~ Done: `harness-init` notes a `test` script that starts a runner other than the proposed one. A single runner whose config matches only some test files still goes unnoticed.
-8. **Plugin icon** (`ICON_MISSING`) if the plugin is ever submitted to the public directory.
+8. **Plugin icon** (`ICON_MISSING`): waits until a public-directory submission is planned.
+9. **Guard redirects**: `bash -`, a redirect on a shell that reads a pipe (or before a here-string) and a literal `\n` in `printf` or `echo -e` text get past the piped-script check (see the `guards` known gaps).
