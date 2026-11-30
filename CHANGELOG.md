@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Changed
+
+- **The Stop gate checks what the session changed.** SessionStart saves a per-session snapshot (`HEAD` and a content hash of each uncommitted file) under `.harness/state/sessions/`. The gate now checks files committed mid-session as well as new uncommitted changes, and leaves out uncommitted work from before the session until its content changes; its notices say how many files it left out. After `/clear`, the previous session's uncommitted work is earlier work. Pulls, merges, rebases, resets and branch switches bring the files they change into scope. Without a usable snapshot (an older, forked or unreadable session, or no git) the gate behaves as before. `harness verify` is unchanged.
+- `stats` shows how many uncommitted files the last gate run left out (`coverage.excluded` in `--json`), and coverage counts only the session's files.
+
 ### Fixed
 
 - `guard-bash` checks a script fed to a shell when the shell is given `-` (`echo '…' | bash -`) or `/dev/stdin`, has a redirect (`| sh 2>&1`, `| bash>log`, `| 2>/dev/null bash`, `bash 2>&1 <<< '…'`), takes `--rcfile`/`--init-file`, or is followed by a comment.

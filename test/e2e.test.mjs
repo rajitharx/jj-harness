@@ -3,7 +3,8 @@
 // command, with ${CLAUDE_PLUGIN_ROOT} set), fed realistic hook input JSON, and
 // its stdout is compared with the exact JSON shape Claude Code reads. The
 // verify commands are small node stubs that log their arguments to a file
-// outside the repo, so the test can see what each stage was given.
+// outside the repo, so the test can see what each stage was given. One session
+// also runs through runHook in-process.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -11,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runHook } from "../lib/harness.mjs";
 import { git, makeRepo, writeFile } from "./helpers.mjs";
 
 const PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -116,6 +118,7 @@ test("e2e: one session through SessionStart, guards, format-on-edit and the Stop
     const branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").trim();
     assert.ok(ctxText.split("\n").includes(`Branch: ${branch}`), ctxText);
     assert.match(ctxText, /^Dirty files \(1\): docs\/notes\.md$/m);
+    assert.match(ctxText, /Left out until they change: 1 uncommitted file from before this session\.$/m);
     assert.match(ctxText, /^- format: node stubs\/format\.mjs$/m);
     assert.match(ctxText, /^- test: node stubs\/test\.mjs \{files\} \(only for src\/\*\*\/\*\.js\)$/m);
     assert.doesNotMatch(ctxText, /harness-init/, "a configured project is not told to run init");
@@ -167,16 +170,18 @@ test("e2e: one session through SessionStart, guards, format-on-edit and the Stop
   //    user so (typecheck isn't configured, so it isn't listed). A second Stop
   //    with nothing new changed allows silently without running anything.
   writeFile(root, "src/a.js", "export const a = 10;\n");
-  assert.deepEqual(stop(ctx, true).out, { systemMessage: "harness: lint ✓ (1 file) test ✓ (1 file)" });
+  assert.deepEqual(stop(ctx, true).out, {
+    systemMessage: "harness: lint ✓ (1 file) test ✓ (1 file) · left out 1 uncommitted file from before this session",
+  });
   const ran = calls(log).length;
   assert.deepEqual(calls(log).slice(-2), [["lint", ["src/a.js"]], ["test", ["src/a.js"]]]);
   assert.deepEqual(stop(ctx).out, {});
   assert.equal(calls(log).length, ran, "unchanged tree since the last pass: no stub ran again");
 
-  // 6. The session left a metrics log, and `stats` reports it. Two files changed
-  //    that the checks could see (docs/notes.md, src/a.js); lint and test got one
-  //    (the `files` filter), so coverage is 1/2. The first stop was blocked by the
-  //    test stage, the second passed, so one failure was caught.
+  // 6. The session left a metrics log, and `stats` reports it. One file changed in
+  //    the session (src/a.js), and lint and test got it, so coverage is 1/1;
+  //    docs/notes.md was there before and is counted as left out. The first stop
+  //    was blocked by the test stage, the second passed, so one failure was caught.
   const metrics = readFileSync(join(root, ".harness/state/metrics.jsonl"), "utf8");
   assert.ok(metrics.split("\n").filter(Boolean).every((l) => JSON.parse(l).v === 1), "every line is v1 JSON");
   for (const secret of ["rm -rf", "SECRET", "FAIL", "notes.md", "a.js", root]) assert.ok(!metrics.includes(secret), `no "${secret}" in the log`);
@@ -188,7 +193,7 @@ test("e2e: one session through SessionStart, guards, format-on-edit and the Stop
   assert.equal(report.sessions.length, 1);
   const [session] = report.sessions;
   assert.equal(session.session, "e2e-session");
-  assert.deepEqual(session.coverage, { percent: 50, checked: 1, changed: 2, noChecksRan: false });
+  assert.deepEqual(session.coverage, { percent: 100, checked: 1, changed: 1, noChecksRan: false, excluded: 1 });
   assert.deepEqual(session.stages, [
     { name: "lint", state: "pass", filesChecked: 1 },
     { name: "typecheck", state: "not-configured", filesChecked: 0 },
@@ -201,11 +206,53 @@ test("e2e: one session through SessionStart, guards, format-on-edit and the Stop
 
   const text = cli();
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^verification coverage {3}50% {2}\(1\/2 changed files checked by ≥1 stage\)$/m);
-  assert.match(text.stdout, /^stages {18}lint ✓ 1\/2 · typecheck not configured · test ✓ 1\/2$/m);
+  assert.match(text.stdout, /^verification coverage {3}100% {2}\(1\/1 changed files checked by ≥1 stage\)$/m);
+  assert.match(text.stdout, /^left out {16}1 uncommitted file from before the session$/m);
+  assert.match(text.stdout, /^stages {18}lint ✓ 1\/1 · typecheck not configured · test ✓ 1\/1$/m);
   assert.match(text.stdout, /^gate {20}2 stops · 1 block · final: pass after 1 block$/m);
   assert.match(text.stdout, /^caught {18}1 failure fixed before stop \(test 1\)$/m);
   assert.match(text.stdout, /^guards {18}1 deny \(bash: rm-rf-dangerous\) · 1 path deny$/m);
+});
+
+test("e2e through runHook: the gate follows one session's changes into its commits", async () => {
+  const { root, log } = fixture();
+  const quiet = { log: () => {} };
+  const hook = async (event, input = {}) => (await runHook(event, { cwd: root, session_id: "scoped", ...input }, quiet)).output;
+  const previous = process.env.STUB_LOG;
+  process.env.STUB_LOG = log;
+  try {
+    // Someone's unfinished, failing work is already there.
+    writeFile(root, "src/b.js", "export const b = 'FAIL';\n");
+    await hook("SessionStart", { source: "startup" });
+    assert.deepEqual(await hook("Stop"), {
+      systemMessage:
+        "harness: no checks ran: nothing changed in this session. Left out 1 uncommitted file from before this session (/harness:verify checks them).",
+    });
+    assert.deepEqual(await hook("Stop"), {});
+    assert.deepEqual(calls(log), []);
+
+    // Broken work committed mid-turn: the tree shows only the old file, and the gate still blocks.
+    writeFile(root, "src/a.js", "export const a = 'FAIL';\n");
+    git(root, "add", "src/a.js");
+    git(root, "commit", "-q", "-m", "wip");
+    const blocked = await hook("Stop");
+    assert.equal(blocked.decision, "block");
+    assert.match(blocked.reason, /^Command: node stubs\/test\.mjs src\/a\.js$/m);
+    assert.match(blocked.reason, /1 uncommitted file from before this session \(src\/b\.js\)/);
+
+    // Compaction fires SessionStart again; the first snapshot stays.
+    await hook("SessionStart", { source: "compact" });
+    writeFile(root, "src/a.js", "export const a = 3;\n");
+    git(root, "commit", "-q", "-m", "fix", "src/a.js");
+    assert.deepEqual(await hook("Stop", { stop_hook_active: true }), {
+      systemMessage: "harness: lint ✓ (1 file) test ✓ (1 file) · left out 1 uncommitted file from before this session",
+    });
+    assert.deepEqual(calls(log).at(-1), ["test", ["src/a.js"]]);
+    assert.deepEqual(await hook("Stop"), {});
+  } finally {
+    if (previous === undefined) delete process.env.STUB_LOG;
+    else process.env.STUB_LOG = previous;
+  }
 });
 
 test("e2e: with an unwritable metrics log every hook behaves exactly as before", () => {

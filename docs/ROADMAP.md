@@ -25,7 +25,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | 0.3.1 | Release the two `init` warnings, with review follow-ups | ✅ |
 | roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
 | guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ✅ |
-| session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ⬜ |
+| session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ✅ |
 | monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ⬜ |
 | escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
 
@@ -176,15 +176,15 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] A literal `\n` in `printf` or `echo -e` text separates commands: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are blocked, as is `echo` without `-e` (zsh and some `sh` expand it)
 - [x] Table-driven must-block and must-allow cases (a real script file with a redirect, such as `echo x | bash script.sh > log`, stays allowed); README, the `guards` known gaps, CHANGELOG and rationale
 
-## session-scope-gate: check only the session's changes ⬜
+## session-scope-gate: check only the session's changes ✅
 
-- [ ] `session-context` (SessionStart) saves a per-session snapshot of the dirty set and `HEAD` under `.harness/state/`, with enough per file to notice a later edit to an already dirty one
-- [ ] A later SessionStart in the same session (resume, compact) keeps the first snapshot
-- [ ] `verify-gate` checks only what changed since the snapshot: working-tree changes made in the session and files committed mid-session; untouched earlier uncommitted work is left out
-- [ ] Decide and test what counts when `HEAD` moves by a branch switch, pull, rebase or reset
-- [ ] A missing or unreadable snapshot falls back to today's behaviour (working tree vs `HEAD`) and never blocks by itself
-- [ ] The pass fingerprint accounts for the session's scope, so a mid-session commit can't be skipped as unchanged
-- [ ] Table-driven tests against temp git repos; README, CHANGELOG and rationale
+- [x] `session-context` (SessionStart) saves a per-session snapshot of the dirty set and `HEAD` under `.harness/state/`, with enough per file to notice a later edit to an already dirty one
+- [x] A later SessionStart in the same session (resume, compact) keeps the first snapshot
+- [x] `verify-gate` checks only what changed since the snapshot: working-tree changes made in the session and files committed mid-session; untouched earlier uncommitted work is left out
+- [x] Decide and test what counts when `HEAD` moves by a branch switch, pull, rebase or reset
+- [x] A missing or unreadable snapshot falls back to today's behaviour (working tree vs `HEAD`) and never blocks by itself
+- [x] The pass fingerprint accounts for the session's scope, so a mid-session commit can't be skipped as unchanged
+- [x] Table-driven tests against temp git repos; README, CHANGELOG and rationale
 
 ## monorepo-gaps: workspaces, root dependencies and solution tsconfig ⬜
 
@@ -817,3 +817,34 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - A variable or substitution after a here-string was taken for the script file (`bash <<< '…' $FLAGS`).
 - `>!` was only read as zsh does, so `git push -f >! origin main` was allowed and `bash >! -c '…'` wasn't checked.
 - `echo "\/" | xargs rm -rf` kept the backslash that `xargs` removes.
+
+### session-scope-gate: check only the session's changes (2026-11-30)
+
+**Shipped**
+- `lib/session-scope.mjs` owns per-session snapshots in `.harness/state/sessions/` (`HEAD`, or null when unborn, and a content signature for each uncommitted file, rename sources included). `saveSnapshot` creates one only for `source` `startup` or `clear` and never replaces one; `sessionScope` returns the files the session changed and the uncommitted ones it left out, or every file that differs from `HEAD` when there is no usable snapshot. Writes are atomic (temp file and hard link). Limits: 50 snapshots (least recently used pruned), 5,000 entries and 1 MiB each, 16 MiB per file and 128 MiB per pass hashed; whatever they leave out is checked.
+- `lib/git.mjs`: `headCommit`, `committedPaths` (`git diff-tree` between two commits, or the empty tree) and an exported `workingTreeFiles` that can list rename sources. `changedFiles`, and so `verify`, behave as before.
+- `session-context` saves the snapshot and says that the gate checks the session's changes and how many earlier files it leaves out.
+- `verify-gate` checks the scope. Notices end with the number of earlier uncommitted files left out, a stop with only those says so once per session (kept in `verify-gate.json` as `told`), a block reason names up to five, and a scoped fingerprint includes the session id.
+- `stats` shows a `left out` line (`coverage.excluded` in `--json`) from a new `excludedFiles` metric.
+- README "Session scope" section, template, `verify` and `harness-init` skill wording, CHANGELOG and rationale.
+
+**Verified**
+- `npm test`: 762/762 passing. `test/session-scope.test.mjs` uses real temp git repos: earlier work of each kind; edits, reverts, stashes, mode and symlink changes; commits, amends, resets, reverts, branch switches, merges, rebases, pulls, detached `HEAD`, a shallow clone, a root in a repository subdirectory, unborn and orphan `HEAD`; every source value; unusable snapshots; limits; pruning; and parallel processes starting sessions. Gate, context, stats and metrics cases were added, and `test/e2e.test.mjs` runs a session through `runHook` with a mid-turn commit.
+- The `source` values and the SessionStart timing were read from the Claude Code hooks reference, and session ID behaviour from the sessions, environment variable and Agent SDK pages. They were not checked in a live session.
+
+**Changes from the sketch**
+- The snapshot lives in its own module and files, not in the gate's state.
+- A resumed, compacted or forked session without a snapshot gets none: one taken then would hide earlier work of the same conversation.
+- Earlier work that the session commits, reverts, stashes or deletes is in scope.
+- The fingerprint includes the session id (found while implementing: two sessions' identical deletion-only lists would otherwise match).
+- Not in the checklist: the left-out counts in notices, block reasons, context and `stats`.
+
+**Known gaps**
+- No live session yet: startup, resume, `/clear` and compaction were simulated with hook input.
+- Commits that aren't in the checked-out tree at the stop (made on a branch since left, or reset away) aren't checked.
+- Without a usable snapshot, mid-session commits are missed as before: sessions resumed from before this step, forks, an evicted snapshot, a plugin loaded mid-session, `git clean -x` removing the state, or a stop from another project root (a worktree).
+- Over-checks: files brought in by pull, merge, rebase, reset or branch switch; edits by the user or a concurrent session; nested repositories and files past the limits, which are always in scope.
+- After `/clear`, failing work the previous session left isn't checked until it changes; commits it made aren't mentioned.
+- Whole-project commands still read left-out files and can fail because of them.
+- A very large change set can exceed the command-line limit in a `{files}` command; the stage fails with `could not start` (reproduced: `spawn E2BIG`) and blocks until the gate gives up. Not new, but a branch switch can now reach it.
+- The gate's state file is still read-modify-written without a lock, so concurrent sessions can lose an attempt count or repeat a notice.

@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../lib/config.mjs";
 import { verifyGate } from "../hooks/policies/verify-gate.mjs";
+import { saveSnapshot } from "../lib/session-scope.mjs";
 import { bare, git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
 const PASS = "exit 0";
@@ -534,4 +535,259 @@ test("metrics: carry no paths, output or commands", async () => {
   const { metrics } = await stop(root);
   const text = JSON.stringify(metrics);
   for (const leak of ["a.ts", "src/", "boom", "first line", "echo", root]) assert.ok(!text.includes(leak), `"${leak}"`);
+});
+
+// ---------------------------------------------------------------- session scope
+
+/** A command that records the files it was given, and fails if one of them contains FAIL. */
+function recorder() {
+  const dir = mkdtempSync(join(tmpdir(), "harness-record-"));
+  const out = join(dir, "runs");
+  const script = join(dir, "record.cjs");
+  writeFileSync(out, "");
+  writeFileSync(
+    script,
+    `const fs = require("fs"); const files = process.argv.slice(2);
+     fs.appendFileSync(${JSON.stringify(out)}, files.join(",") + "\\n");
+     if (files.some((f) => fs.readFileSync(f, "utf8").includes("FAIL"))) process.exit(1);`,
+  );
+  return {
+    cmd: `node '${script}' {files}`,
+    runs: () => readFileSync(out, "utf8").split("\n").slice(0, -1),
+  };
+}
+
+const begin = (root, session = "s1", source = "startup") => saveSnapshot(root, session, source, { log: () => {} });
+const commitAll = (root) => (git(root, "add", "-A"), git(root, "commit", "-q", "-m", "work"));
+const LEFT = (n) => `${n} uncommitted file${n === 1 ? "" : "s"} from before this session`;
+
+test("session scope: only the session's files are checked, and the notice counts what was left out", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  touch(root, "src/old.ts", "FAIL: someone's unfinished work\n");
+  begin(root);
+  touch(root, "src/a.ts", "mine\n");
+  const { verdict, metrics } = await stop(root);
+  assert.deepEqual(verdict, { kind: "notice", text: `harness: test ✓ (1 file) · left out ${LEFT(1)}` });
+  assert.deepEqual(r.runs(), ["src/a.ts"]);
+  assert.deepEqual([metrics.changedFiles, metrics.excludedFiles], [1, 1]);
+});
+
+test("session scope: work committed mid-turn is checked and can block, though the tree is clean", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  begin(root);
+  touch(root, "src/a.ts", "FAIL\n");
+  commitAll(root);
+  assert.equal(git(root, "status", "--porcelain"), "");
+  const blocked = await stop(root);
+  assert.equal(blocked.verdict.kind, "block");
+  assert.doesNotMatch(blocked.verdict.reason, /before this session/);
+  assert.equal(blocked.metrics.changedFiles, 1);
+
+  touch(root, "src/a.ts", "fixed\n");
+  commitAll(root);
+  assert.deepEqual((await stop(root, { stop_hook_active: true })).verdict, { kind: "notice", text: "harness: test ✓ (1 file)" });
+  assert.deepEqual(r.runs(), ["src/a.ts", "src/a.ts"]);
+});
+
+test("session scope: committing work that already passed runs nothing again; new committed content does", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  begin(root);
+  touch(root, "src/a.ts", "ok\n");
+  await stop(root);
+  commitAll(root);
+  assert.deepEqual((await stop(root)).verdict, { kind: "allow" }, "same content, already checked");
+  assert.equal(r.runs().length, 1);
+  touch(root, "src/b.ts", "b\n");
+  commitAll(root);
+  await stop(root);
+  assert.deepEqual(r.runs(), ["src/a.ts", "src/a.ts,src/b.ts"], "the new commit changes the scope");
+});
+
+test("session scope: a pass in one session never stands for another session's identical-looking scope", async () => {
+  const c = counter(0);
+  const root = repo({ test: c.cmd });
+  begin(root, "s1");
+  rmSync(join(root, "src/a.ts"));
+  assert.equal((await stop(root, { session: "s1" })).verdict.kind, "notice");
+  assert.deepEqual((await stop(root, { session: "s1" })).verdict, { kind: "allow" }, "unchanged within the session");
+  git(root, "checkout", "-q", "--", "src/a.ts");
+  writeFile(root, "README.md", "committed since\n");
+  commitAll(root);
+  begin(root, "s2");
+  rmSync(join(root, "src/a.ts"));
+  assert.equal((await stop(root, { session: "s2" })).verdict.kind, "notice");
+  assert.equal(c.runs(), 2);
+});
+
+test("session scope: losing the snapshot during a run never marks unchecked files as passed", async () => {
+  const root = repo({ test: `rm -rf .harness/state/sessions; printf x >> runs.ignored` });
+  writeFile(root, ".git/info/exclude", "*.ignored\n");
+  touch(root, "src/old.ts", "never checked\n");
+  begin(root);
+  touch(root);
+  assert.equal((await stop(root)).verdict.kind, "notice");
+  assert.equal((await stop(root)).verdict.kind, "notice", "runs again, now on every uncommitted file");
+  assert.equal(readFileSync(join(root, "runs.ignored"), "utf8"), "xx");
+});
+
+test("session scope: committing earlier work brings it into scope and past the fingerprint", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  touch(root, "src/old.ts", "FAIL\n");
+  begin(root);
+  touch(root, "src/a.ts", "mine\n");
+  assert.equal((await stop(root)).verdict.kind, "notice");
+  commitAll(root);
+  assert.equal((await stop(root)).verdict.kind, "block");
+  assert.deepEqual(r.runs(), ["src/a.ts", "src/a.ts,src/old.ts"]);
+});
+
+test("session scope: editing earlier work brings it into scope", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  touch(root, "src/old.ts", "wip\n");
+  begin(root);
+  assert.equal((await stop(root)).verdict.kind, "notice");
+  assert.deepEqual(r.runs(), []);
+  touch(root, "src/old.ts", "FAIL now\n");
+  assert.equal((await stop(root)).verdict.kind, "block");
+  assert.deepEqual(r.runs(), ["src/old.ts"]);
+});
+
+test("session scope: with only earlier work uncommitted, nothing runs and the user is told once", async () => {
+  const c = counter(1);
+  const root = repo({ test: c.cmd });
+  touch(root, "src/a.ts", "wip\n");
+  touch(root, "src/b.ts", "wip\n");
+  begin(root);
+  begin(root, "s2");
+  const first = await stop(root);
+  assert.deepEqual(first.verdict, {
+    kind: "notice",
+    text: `harness: no checks ran: nothing changed in this session. Left out ${LEFT(2)} (/harness:verify checks them).`,
+  });
+  assert.equal(first.metrics, undefined, "nothing to measure, so an earlier run's coverage stands");
+  assert.deepEqual((await stop(root)).verdict, { kind: "allow" }, "not repeated");
+  assert.equal((await stop(root, { session: "s2" })).verdict.kind, "notice", "another session is told too");
+  assert.deepEqual((await stop(root)).verdict, { kind: "allow" });
+  assert.equal(c.runs(), 0);
+});
+
+test("session scope: telling the user keeps the pass fingerprint and the attempt counts", async () => {
+  const root = repo({ test: PASS });
+  touch(root, "src/a.ts", "wip\n");
+  begin(root);
+  const saved = { fingerprint: "f".repeat(64), attempts: { other: 2 } };
+  writeFile(root, ".harness/state/verify-gate.json", JSON.stringify(saved));
+  await stop(root);
+  const state = () => JSON.parse(readFileSync(join(root, ".harness/state/verify-gate.json"), "utf8"));
+  assert.deepEqual(state(), { ...saved, told: ["s1"] });
+  touch(root, "src/b.ts", "mine\n");
+  await stop(root);
+  assert.deepEqual([state().attempts, state().told], [{ other: 2 }, ["s1"]]);
+
+  writeFile(root, ".harness/state/verify-gate.json", "{ not json");
+  rmSync(join(root, "src/b.ts"));
+  assert.equal((await stop(root, { stop_hook_active: true })).verdict.kind, "notice");
+  assert.equal(readFileSync(join(root, ".harness/state/verify-gate.json"), "utf8"), "{ not json", "an unreadable counter is left alone");
+});
+
+test("session scope: uncommitted harness files from before aren't worth a notice or a count", async () => {
+  const root = repo({ test: PASS });
+  touch(root, ".harness/progress.md", "earlier\n");
+  begin(root);
+  assert.deepEqual((await stop(root)).verdict, { kind: "allow" });
+  touch(root);
+  assert.deepEqual((await stop(root)).verdict, { kind: "notice", text: "harness: test ✓" });
+});
+
+test("session scope: a block names the left-out files, up to five", async () => {
+  const root = repo({ test: FAIL });
+  for (let i = 1; i <= 7; i++) touch(root, `old${i}.ts`, "wip\n");
+  begin(root);
+  touch(root);
+  const { verdict, metrics } = await stop(root);
+  assert.match(
+    verdict.reason,
+    /Not counted as this session's changes: 7 uncommitted files from before this session \(old1\.ts, old2\.ts, old3\.ts, old4\.ts, old5\.ts, … \(\+2 more\)\)\./,
+  );
+  assert.match(verdict.reason, /tell the user rather than changing their work/);
+  assert.ok(!JSON.stringify(metrics).includes("old1"));
+});
+
+test("session scope: every notice says what was left out", async () => {
+  const sentence = (n) => ` Also left out ${LEFT(n)}\\.$`;
+  const gaveUp = repo({ test: FAIL }, { maxAttempts: 1 });
+  touch(gaveUp, "old.ts", "wip\n");
+  begin(gaveUp);
+  touch(gaveUp);
+  await stop(gaveUp);
+  assert.match((await stop(gaveUp)).verdict.text, new RegExp(`^harness: gave up .*\\.${sentence(1)}`));
+
+  const late = repo({ test: PASS });
+  touch(late, "old.ts", "wip\n");
+  begin(late);
+  touch(late);
+  assert.match((await stop(late, { deadlineMs: 0 })).verdict.text, new RegExp(`^harness: ran out of time .*\\.${sentence(1)}`));
+
+  const unsaved = repo({ test: FAIL });
+  touch(unsaved, "old.ts", "wip\n");
+  begin(unsaved);
+  touch(unsaved);
+  mkdirSync(join(unsaved, ".harness/state/verify-gate.json"));
+  assert.match((await stop(unsaved)).verdict.text, new RegExp(`could not be saved.*\\.${sentence(1)}`));
+});
+
+test("session scope: /clear makes the last session's failing work earlier work, and says so", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  begin(root);
+  touch(root, "src/a.ts", "FAIL\n");
+  assert.equal((await stop(root)).verdict.kind, "block");
+  begin(root, "s2", "clear");
+  const after = await stop(root, { session: "s2" });
+  assert.match(after.verdict.text, /nothing changed in this session\. Left out 1 uncommitted file/);
+  assert.equal((await stop(root)).verdict.kind, "block", "the first session, resumed, still checks it");
+});
+
+test("session scope: resume and compact keep the first snapshot", async () => {
+  for (const source of ["resume", "compact"]) {
+    const r = recorder();
+    const root = repo({ test: r.cmd });
+    begin(root);
+    touch(root, "src/a.ts", "FAIL\n");
+    commitAll(root);
+    begin(root, "s1", source);
+    assert.equal((await stop(root)).verdict.kind, "block", source);
+  }
+});
+
+test("session scope: without a usable snapshot the gate checks every uncommitted file, as before", async () => {
+  const cases = [
+    ["no snapshot", () => {}],
+    ["resumed without one", (root) => begin(root, "s1", "resume")],
+    ["another session's only", (root) => begin(root, "other")],
+    [
+      "a corrupt one",
+      (root) => {
+        begin(root);
+        const dir = join(root, ".harness/state/sessions");
+        for (const name of readdirSync(dir)) writeFileSync(join(dir, name), "{");
+      },
+    ],
+  ];
+  for (const [name, prepare] of cases) {
+    const r = recorder();
+    const root = repo({ test: r.cmd });
+    touch(root, "src/old.ts", "FAIL\n");
+    prepare(root);
+    const { verdict, metrics } = await stop(root);
+    assert.equal(verdict.kind, "block", name);
+    assert.doesNotMatch(verdict.reason, /before this session/, name);
+    assert.equal(metrics.excludedFiles, 0, name);
+    assert.deepEqual(r.runs(), ["src/old.ts"], name);
+  }
 });

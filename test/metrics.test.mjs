@@ -160,6 +160,7 @@ test("privacy: only whitelisted, short identifier fields are stored", () => {
       policy: "verify-gate",
       fingerprint: "../../etc/passwd",
       changedFiles: 2,
+      excludedFiles: 3,
       outcome: "block",
       attempt: 1,
       stages: [
@@ -179,6 +180,7 @@ test("privacy: only whitelisted, short identifier fields are stored", () => {
   assert.deepEqual({ ...bash, ts: undefined }, { v: 1, ts: undefined, session: null, event: "PreToolUse", policy: "guard-bash", verdict: "deny" });
   assert.deepEqual(gate.stages, [{ name: "lint", configured: true, ran: true, result: "fail", filesChecked: 1, ms: 5 }]);
   assert.equal(gate.fingerprint, undefined);
+  assert.equal(gate.excludedFiles, 3);
 });
 
 test("every registered policy's function name maps to a metrics policy id (runHook derives the id from it)", () => {

@@ -4,6 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../lib/config.mjs";
 import { sessionContext } from "../hooks/policies/session-context.mjs";
+import { sessionScope } from "../lib/session-scope.mjs";
 import { git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
 const context = async (root) => {
@@ -74,6 +75,53 @@ test("leaves out git lines when the project is not a git repo", async () => {
   const text = await context(root);
   assert.doesNotMatch(text, /Branch:|Dirty files|Working tree/);
   assert.match(text, /- test: npm test/);
+});
+
+test("saves the session's snapshot and says what the gate will look at", async () => {
+  const scoped = "lint, typecheck and test run before you can stop, on what this session changes, committed or not.";
+  const unscoped = "lint, typecheck and test re-run before you can stop if files changed.";
+  const leftOut = (n) => `${scoped} Left out until they change: ${n}.`;
+  const cases = [
+    { name: "new session, clean tree", source: "startup", line: scoped },
+    {
+      name: "new session, earlier work (harness files aren't counted)",
+      source: "startup",
+      before: (r) => (writeFile(r, "README.md", "wip\n"), writeFile(r, ".harness/progress.md", "p\n")),
+      line: leftOut("1 uncommitted file from before this session"),
+    },
+    {
+      name: "after /clear",
+      source: "clear",
+      before: (r) => (writeFile(r, "a.ts", "a\n"), writeFile(r, "b.ts", "b\n")),
+      line: leftOut("2 uncommitted files from before this session"),
+    },
+    { name: "resumed without a snapshot", source: "resume", before: (r) => writeFile(r, "a.ts", "a\n"), line: unscoped },
+    { name: "no source", source: undefined, line: unscoped },
+  ];
+  for (const { name, source, before, line } of cases) {
+    const root = makeRepo({ verify: { test: "npm test" } });
+    before?.(root);
+    const v = await sessionContext({ cwd: root, session_id: "s1", source }, loadConfig(root));
+    assert.ok(v.text.split("\n").includes(line), `${name}: ${v.text}`);
+    assert.equal(sessionScope(root, "s1").scoped, line !== unscoped, name);
+  }
+});
+
+test("a compacted session counts only what is still untouched from before it", async () => {
+  const root = makeRepo({ verify: { test: "npm test" } });
+  writeFile(root, "old.ts", "wip\n");
+  const run = (source) => sessionContext({ cwd: root, session_id: "s1", source }, loadConfig(root));
+  await run("startup");
+  writeFile(root, "mine.ts", "m\n");
+  const { text } = await run("compact");
+  assert.match(text, /^Dirty files \(2\): mine\.ts, old\.ts$/m);
+  assert.match(text, /Left out until they change: 1 uncommitted file from before this session\.$/m);
+});
+
+test("saves the snapshot with no verify commands configured, so a config added later is scoped", async () => {
+  const root = makeRepo();
+  await sessionContext({ cwd: root, session_id: "s1", source: "startup" }, loadConfig(root));
+  assert.equal(sessionScope(root, "s1").scoped, true);
 });
 
 test("marks the session start for the metrics log", async () => {

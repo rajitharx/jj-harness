@@ -13,7 +13,7 @@ node "<skill base dir>/../../bin/harness.mjs" verify
 
 Replace `<skill base dir>` with that absolute path.
 
-- It runs lint, typecheck and test through the same runner as the Stop gate, on the files that differ from HEAD (each command's `files` filter applies). It prints one line per stage, `ok`, `FAILED` with the output tail, or `skipped` with the reason, then `verify: passed`, `verify: failed (...)` or `verify: nothing ran`.
+- It runs lint, typecheck and test through the same runner as the Stop gate, on the files that differ from HEAD (each command's `files` filter applies). The Stop gate picks files differently: only what the session changed, including its commits, so `verify` also checks uncommitted work the gate leaves out as older than the session. It prints one line per stage, `ok`, `FAILED` with the output tail, or `skipped` with the reason, then `verify: passed`, `verify: failed (...)` or `verify: nothing ran`.
 - Exit codes: 0 passed **or nothing ran**, 1 a check failed, 2 a usage error, an unknown `--base` ref, or the config or git couldn't be read. Exit 0 alone doesn't mean passed: read the last line.
 - **Committed work**: plain `verify` sees only uncommitted changes, so on a branch whose work is already committed it checks nothing. Add `--base <ref>` (for example `--base main`) to also check the files the branch changed since `<ref>` (`git diff <ref>...HEAD`), plus uncommitted work.
 - Add `--all` (checks run as if every tracked file had changed) **only** when the user asks for a full check. It can be slow. It can't be combined with `--base`.

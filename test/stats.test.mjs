@@ -41,6 +41,24 @@ test("coverage: checked is the most files any stage that ran was given, over the
   for (const [name, entry, expected] of cases) assert.deepEqual(coverageOf(entry), expected, name);
 });
 
+test("files left out as older than the session are shown beside coverage, not counted in it", () => {
+  const cases = [
+    { name: "none recorded (an older log)", extra: {}, excluded: undefined },
+    { name: "none left out", extra: { excludedFiles: 0 }, excluded: undefined },
+    { name: "one", extra: { excludedFiles: 1 }, excluded: 1, line: /^left out {16}1 uncommitted file from before the session$/m },
+    { name: "several", extra: { excludedFiles: 3 }, excluded: 3, line: /^left out {16}3 uncommitted files from before the session$/m },
+    { name: "a bad value", extra: { excludedFiles: "3" }, excluded: undefined },
+  ];
+  for (const { name, extra, excluded, line } of cases) {
+    const entries = [gate("pass", 2, [stage("lint", "pass", 2)], extra)];
+    const report = buildReport(entries, { scope: "last" });
+    const { coverage } = report.sessions[0];
+    assert.deepEqual([coverage.percent, coverage.changed, coverage.excluded], [100, 2, excluded], name);
+    if (line) assert.match(renderReport(report), line, name);
+    else assert.doesNotMatch(renderReport(report), /left out/, name);
+  }
+});
+
 test("coverage uses the LAST gate entry of the session", () => {
   reset();
   const s = summarizeSession("s", [
