@@ -4,8 +4,16 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Changed
+
+- **The Stop gate checks what the session changed.** SessionStart saves a per-session snapshot (`HEAD` and a content hash of each uncommitted file) under `.harness/state/sessions/`. The gate now checks files committed mid-session as well as new uncommitted changes, and leaves out uncommitted work from before the session until its content changes; its notices say how many files it left out. After `/clear`, the previous session's uncommitted work is earlier work. Pulls, merges, rebases, resets and branch switches bring the files they change into scope. Without a usable snapshot (an older, forked or unreadable session, or no git) the gate behaves as before. `harness verify` picks files as before.
+- `stats` shows how many uncommitted files the last gate run left out (`coverage.excluded` in `--json`), and coverage counts only the session's files.
+- A block reason is built to fit Claude Code's limit: what the agent must know comes first, a very long command is shortened, and the output gets the room that is left. When `HEAD` moved a file during the session, it says the failing code may not be the agent's.
+
 ### Fixed
 
+- **A long file list no longer breaks a stage.** A `{files}` or `{dirs}` command (and `format`) is kept under 100,000 bytes and run in batches when needed, in the Stop gate and `harness verify`. Before, the command couldn't be started and the gate blocked on it.
+- **A check that can't be done no longer blocks.** When a stage's command can't be started, or a batched list runs out of time, the gate allows the stop, says which stage did not run and records no pass (`not-run` in `stats`, which doesn't count it as a failure caught). So a command that hangs inside a split list is allowed, not blocked; a timeout of a command that wasn't split still blocks.
 - `guard-bash` checks a script fed to a shell when the shell is given `-` (`echo '…' | bash -`) or `/dev/stdin`, has a redirect (`| sh 2>&1`, `| bash>log`, `| 2>/dev/null bash`, `bash 2>&1 <<< '…'`), takes `--rcfile`/`--init-file`, or is followed by a comment.
 - The force-push and delete rules no longer read a redirection as the remote or branch: `git push -f origin 2>&1` and `git push -f origin>log` on `main` are blocked.
 - `guard-bash` reads a literal `\n` in `printf` or `echo` text fed to a shell as a new line (`echo` without `-e` too, since zsh and some `sh` expand it), and follows a `printf` format reused over its arguments.

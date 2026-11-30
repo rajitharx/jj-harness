@@ -160,6 +160,7 @@ test("privacy: only whitelisted, short identifier fields are stored", () => {
       policy: "verify-gate",
       fingerprint: "../../etc/passwd",
       changedFiles: 2,
+      excludedFiles: 3,
       outcome: "block",
       attempt: 1,
       stages: [
@@ -179,11 +180,20 @@ test("privacy: only whitelisted, short identifier fields are stored", () => {
   assert.deepEqual({ ...bash, ts: undefined }, { v: 1, ts: undefined, session: null, event: "PreToolUse", policy: "guard-bash", verdict: "deny" });
   assert.deepEqual(gate.stages, [{ name: "lint", configured: true, ran: true, result: "fail", filesChecked: 1, ms: 5 }]);
   assert.equal(gate.fingerprint, undefined);
+  assert.equal(gate.excludedFiles, 3);
 });
 
 test("every registered policy's function name maps to a metrics policy id (runHook derives the id from it)", () => {
   const ids = Object.values(POLICIES).flat().map((policy) => policy.name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`));
   assert.deepEqual([...ids].sort(), [...METRIC_POLICIES].sort());
+});
+
+test("a gate run whose checks couldn't run keeps its outcome", () => {
+  const root = makeProject();
+  const stages = [{ name: "lint", configured: true, ran: false, result: "not-run", filesChecked: 0, ms: 5 }];
+  recordMetric(root, { event: "Stop", policy: "verify-gate", outcome: "not-run", changedFiles: 1, attempt: 1, stages }, quiet);
+  const [entry] = readMetrics(root);
+  assert.deepEqual([entry.outcome, entry.stages], ["not-run", stages]);
 });
 
 test("inherited names are not policies", () => {

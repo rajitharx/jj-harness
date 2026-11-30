@@ -52,7 +52,7 @@ Replace `<skill base dir>` with that absolute path. Run it from the project root
 
 ## Config reference
 
-- `{files}`: the changed files (vs HEAD), shell-quoted and root-relative; `{dirs}`: their unique directories. A stage using either is skipped when nothing matches.
+- `{files}`: the changed files (for the Stop gate, what the session changed, committed or not; for `verify`, what differs from HEAD), shell-quoted and root-relative; `{dirs}`: their unique directories. A stage using either is skipped when nothing matches.
 - `files`: globs (`**`, `*`, `?`). Only changed files that match reach the command, and a command with a filter is skipped when none match.
 - `cwd`: a directory under the project root. The command runs there and only sees changed files below it, with paths (and `files` globs) relative to it.
 - A stage may be an array of commands, run in order; the first failure stops the stage.

@@ -220,6 +220,22 @@ test("verify: nothing changed skips {files} stages; --all checks every tracked f
   assert.deepEqual(calls(root), [["src/a.ts", "src/untracked.ts"]], "tracked + new files, not deleted ones");
 });
 
+test("verify: a check that couldn't run exits 1 and never reads as passed", async () => {
+  const cases = [
+    ["a command that can't be started", { test: `true # ${"x".repeat(2_000_000)}` }, /could not run/],
+    ["beside a check that passes", { lint: "true", test: `true # ${"x".repeat(2_000_000)}` }, /could not run/],
+  ];
+  for (const [name, verify, why] of cases) {
+    const root = makeRepo({ verify });
+    writeFile(root, "a.ts", "a\n");
+    const { code, stdout } = await cli(root, "verify");
+    assert.equal(code, 1, name);
+    assert.match(stdout, why, name);
+    assert.match(stdout, /^verify: failed \(test\)$/m, name);
+    assert.doesNotMatch(stdout, /verify: passed/, name);
+  }
+});
+
 test("verify: exit 2 for an invalid config or outside a git repo; usage errors are exit 2", async () => {
   const broken = makeRepo({ verify: { test: 1 } });
   const r = await cli(broken, "verify");

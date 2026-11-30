@@ -3,7 +3,7 @@
 A reusable agent harness for Claude Code, shipped as a plugin. Install it once and every project gets:
 
 - **Guardrails**: blocks destructive shell commands and edits to secrets, keys and `.git/`.
-- **Verification loop**: formats each edited file, and runs lint, typecheck and the tests related to the changed files before the agent can stop.
+- **Verification loop**: formats each edited file, and runs lint, typecheck and the tests related to what the session changed, committed or not, before the agent can stop.
 - **Session memory**: injects the branch, dirty files, verify commands and the last progress note at session start.
 - **Workflow skills**: `harness-init`, `plan`, `verify`, `review`, `ship`, `handoff`, `stats`.
 - **Stats**: records what the harness did in each session and reports how much of a change its checks covered and what they caught (`harness stats`).
@@ -112,14 +112,36 @@ A monorepo's config, as `harness-init` writes it for a Vite app plus a .NET back
 
 The Stop gate checks what changed, never the whole suite:
 
-- **`{files}`** is replaced with the shell-quoted, root-relative paths of the files that differ from `HEAD`: modified, added, renamed and untracked. Deleted files and `.harness/` are left out. Use it for related-test and per-file lint commands, such as `vitest related --run {files}` or `jest --findRelatedTests {files}`.
+- **`{files}`** is replaced with the shell-quoted, root-relative paths of the changed files: modified, added, renamed and untracked ones, as picked by the [session scope](#session-scope) for the Stop gate, or the files that differ from `HEAD` for `verify`. Deleted files and `.harness/` are left out. Use it for related-test and per-file lint commands, such as `vitest related --run {files}` or `jest --findRelatedTests {files}`.
 - **`{dirs}`** is replaced with the unique directories of those files (`.` or `./pkg/x`), for per-package tools such as `go test {dirs}`.
 - **`files`** narrows the changed files to the matching globs (`**`, `*`, `?`) before substitution. If none match, the stage is skipped, so a docs-only change never reaches eslint or pytest. A command with a filter but no placeholder (like `tsc --noEmit` above) runs only when a matching file changed.
 - **`cwd`** (a directory inside the project, no `..`) makes a command a package's own: it runs in that directory and only sees changed files below it. `{files}`, `{dirs}` and the `files` globs are then relative to it (`**/*.ts` means the package's TypeScript), and the stage is skipped when nothing under it changed, even for a command like `dotnet test` that takes no placeholder.
 - A command with neither runs as written. That suits `typecheck`, which needs the whole project.
 - A path starting with `-` is passed as `./-name`, so it can't be read as an option.
+- **A long file list is split.** A command is kept under 100,000 bytes (Linux caps one `sh -c` argument at 128 KiB), so with more files than fit, the command runs several times, in order, each with its share, until one fails. The stage's time limit covers all the runs. Each run has to make sense on its own: a tool with a coverage threshold, or one that fails when its share has no related test, may need a flag.
 
 How much "related" means depends on the tool: `vitest related` and `jest --findRelatedTests` follow imports, while `pytest` without testmon or `node --test` only run the changed test files. When a test script also starts a second runner, `harness-init` says so, because the proposed command doesn't run those tests.
+
+## Session scope
+
+The Stop gate checks what **this session** changed. At session start the harness saves a snapshot: the commit `HEAD` points to, and each uncommitted file with a hash of its content. At each stop, these files are in scope:
+
+- every file that differs between the snapshot's commit and the current one, so work **committed mid-turn** is checked;
+- every uncommitted change that wasn't there at session start;
+- every file that was already uncommitted and whose content (or executable bit, or symlink target) differs now, including one since reverted, stashed or deleted. Content is compared, not modification time.
+
+Uncommitted work that was there before the session and hasn't been touched is **left out**. You are told: the gate's notice ends with `left out 2 uncommitted files from before this session`, a stop with nothing else to check says so once per session, a block reason names up to five of them, and the session context mentions them. A command that checks the whole project (`tsc --noEmit`, `npm test`) still reads those files, so it can fail because of them. `/harness:verify` checks everything uncommitted.
+
+**`/clear` starts a new session.** Work the previous one left uncommitted, failing or not, is now earlier work and left out until it changes; work it committed isn't mentioned at all. Run `/harness:verify` (with `--base <ref>` for commits), or resume the old session with `/resume`, to check it. Resuming and compaction keep the session's first snapshot.
+
+**When in doubt, more is checked.** Without a usable snapshot the gate checks every file that differs from `HEAD`, and commits made mid-turn are not seen. That happens when a session was resumed or compacted without one (it started before this version, or its snapshot was pruned), in a forked or branched session (the hooks reference also gives `source: "fork"` to `/fork` and to a conversation moved to the background), when the plugin was loaded mid-session, when the snapshot can't be read or its commit is gone, outside git, and when the stop comes from another project root (such as a worktree Claude entered). Files over 16 MB, files past 128 MB or 5,000 entries (1 MB) in one snapshot, and nested repositories are always checked.
+
+When `HEAD` moves, only the two commits' trees are compared, so detached heads, shallow clones and a project in a repository subdirectory work, and an unborn `HEAD` counts as an empty tree. That means:
+
+- **Checked although the session didn't write it**: files brought in by a pull, merge, rebase, reset or branch switch, and edits made during the session by you or by another session in the same directory. When `HEAD` moved a file, a block reason says so and asks the agent to tell you before editing code it didn't write. A directory where the commits differ (a submodule bump) is never passed to `{files}`.
+- **Not checked**: commits that aren't in the checked-out tree at the stop (made on a branch you then left, or reset away), and changes that net out to the snapshot's content. The checks always run on the working tree, never on a commit's content.
+
+Snapshots live in `.harness/state/sessions/` (ignored by git), one per session, with file paths and content hashes but no contents. The 50 most recently used are kept.
 
 ## Hooks
 
@@ -127,11 +149,11 @@ All four events go through one entry point, `hooks/run.mjs <Event>`. It always e
 
 | Event | Policy | What it does |
 | ----- | ------ | ------------ |
-| SessionStart | `session-context` | Adds the branch, dirty files, verify commands and the tail of `.harness/progress.md` (about 2 KB) as context. |
+| SessionStart | `session-context` | Saves the [session snapshot](#session-scope), and adds the branch, dirty files, verify commands and the tail of `.harness/progress.md` (about 2 KB) as context. |
 | PreToolUse (Bash) | `guard-bash` | Denies `rm -rf` on `/`, `~`, `.` and similar; force-push to or deletion of `main`/`master`; downloads piped into a shell; `DROP`/`TRUNCATE` sent to a database client; `mkfs`, `dd of=/dev/…`, `chmod -R /`, fork bombs; and your `blockedCommands`. The reason names a safer alternative. |
 | PreToolUse (Edit, Write, MultiEdit, NotebookEdit) | `guard-paths` | Denies edits matching `protectedPaths`, including `**/` patterns outside the project such as `~/.ssh/id_ed25519`. |
 | PostToolUse (Edit, Write, MultiEdit) | `format-on-edit` | Runs `verify.format` on the edited file. Silent on success. |
-| Stop | `verify-gate` | If the tree differs from `HEAD`, runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none, or `no checks ran` when every stage was skipped. A passing tree is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, or couldn't save its state), it shows you why. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. State lives in `.harness/state/`, which ignores itself in git. |
+| Stop | `verify-gate` | If the session changed files (see [Session scope](#session-scope)), runs lint, typecheck and test in order. The first failure blocks the stop with the command and its output tail. A pass shows you a line such as `harness: lint ✓ (1 file) typecheck ✓ test skipped`, where a count is the files the stage's command was given after its `files` filter and a whole-project stage has none, or `no checks ran` when every stage was skipped. A passing set of changes is fingerprinted, so stopping again with no new changes runs nothing and shows nothing. When the gate allows a stop without a pass (it gave up, ran out of time, couldn't save its state, or a check couldn't be done), it shows you why. A check can't be done when its command can't be started, or when a file list split over several runs runs out of time (the command that timed out was split, or split commands before it in the stage used over half of the time limit): that never blocks, so **a hang inside a split list is allowed**, with the notice, the other stages still run and can block, and nothing is recorded as passed (`harness: lint did not run test ✓ · not a pass, but the stop is allowed. …`). `harness verify` reports the same case as `FAILED` and exits 1. After `maxAttempts` blocks the gate gives up for that turn. The whole run has an 840 s budget, below the hook's 900 s timeout. State lives in `.harness/state/`, which ignores itself in git. |
 
 ## Skills and agents
 
@@ -141,7 +163,7 @@ Plugin skills and agents are named `harness:<name>`.
 | ----- | --------- |
 | `/harness:harness-init` | Detect the stack and write the config, `CLAUDE.md`/`AGENTS.md` block and progress file. |
 | `/harness:plan` | Write a checkable plan to `.harness/plans/` before changing code. |
-| `/harness:verify` | Run lint, typecheck and test on the changed files and quote the result. `--base <ref>` adds the branch's committed changes. |
+| `/harness:verify` | Run lint, typecheck and test on every file that differs from `HEAD` and quote the result. `--base <ref>` adds the branch's committed changes. |
 | `/harness:review` | Send the diff to `harness:reviewer`, re-check its findings and report them by severity. |
 | `/harness:ship` | Refuse on `main`/`master`, verify, commit without protected files, push and open a PR with `gh pr create`. |
 | `/harness:handoff` | Append a dated progress note to `.harness/progress.md` for the next session. |
@@ -180,10 +202,10 @@ guards                  1 deny (bash: force-push-main) · 0 path denies
 
 ### Definitions
 
-- **Verification coverage**: the changed files checked by at least one stage that *ran* (result `pass` or `fail`), divided by the changed files, from the session's **last** gate run, ignoring a `gave-up` run (it executed nothing on purpose; the stops before it, on the same tree, are what was checked). "Changed files" are the ones the checks can see: deleted files and `.harness/` files aren't counted. With none it prints `n/a`, not 100%; if files changed but no stage ran it prints `0%` and says `no checks ran`. The log has no file paths (see Privacy), so "checked by at least one stage" is the largest number of files any stage that ran was given. That makes coverage a **lower bound**: two stages that checked different files count only the bigger set. A command that runs without paths (`tsc --noEmit`, no `{files}`) counts the changed files in its scope: all of them, or only those matching its `files` filter and `cwd`.
-- **Caught**: Stop-gate runs that blocked, in a session where a later run passed, counted by the stage that failed. A block with no later pass in the log (the agent gave up, or the session ended) isn't counted.
-- **Gate final outcome**: the outcome of the session's last gate run: `pass`, `block`, `nothing-ran`, `gave-up` or `deadline`. `nothing-ran` means every stage was skipped, which is not a pass.
-- **Stops, blocks**: gate runs, and those that blocked. A stop with no new changes since the last pass isn't a gate run and isn't recorded.
+- **Verification coverage**: the changed files checked by at least one stage that *ran* (result `pass` or `fail`), divided by the changed files, from the session's **last** gate run, ignoring a `gave-up` run (it executed nothing on purpose; the stops before it, on the same tree, are what was checked). "Changed files" are the ones in the [session scope](#session-scope) that the checks can see: deleted files and `.harness/` files aren't counted. Uncommitted files left out as older than the session are in neither number; when the run left some out, a `left out` line says how many (deletions included). With none it prints `n/a`, not 100%; if files changed but no stage ran it prints `0%` and says `no checks ran`. The log has no file paths (see Privacy), so "checked by at least one stage" is the largest number of files any stage that ran was given. That makes coverage a **lower bound**: two stages that checked different files count only the bigger set. A command that runs without paths (`tsc --noEmit`, no `{files}`) counts the changed files in its scope: all of them, or only those matching its `files` filter and `cwd`.
+- **Caught**: Stop-gate runs that blocked, in a session where a later run passed, counted by the stage that failed. A block with no later pass in the log (the agent gave up, the session ended, or a check couldn't be done in every later run) isn't counted.
+- **Gate final outcome**: the outcome of the session's last gate run: `pass`, `block`, `nothing-ran`, `gave-up`, `deadline` or `not-run`. `nothing-ran` means every stage was skipped, and `not-run` that a check couldn't be done and none failed (the stage shows as `did not run`, and its files don't count toward coverage, which other stages can still bring to 100%); neither is a pass.
+- **Stops, blocks**: gate runs, and those that blocked. A stop with nothing in scope, or no new changes since the last pass, isn't a gate run and isn't recorded.
 
 A high coverage number means "checked", not "bug-free". It says nothing about how good the checks are.
 
@@ -192,8 +214,9 @@ A high coverage number means "checked", not "bug-free". It says nothing about ho
 ```
 { "v": 1, "scope": "last" | "session" | "since",
   "sessions": [ { "session", "start", "end",            // ISO times of the first and last entry
-                  "coverage": { "percent" (null = n/a), "checked", "changed", "noChecksRan" },
-                  "stages":   [ { "name", "state": "pass"|"fail"|"timeout"|"skipped"|"not-configured", "filesChecked" } ],
+                  "coverage": { "percent" (null = n/a), "checked", "changed", "noChecksRan",
+                                "excluded" (only when files were left out) },
+                  "stages":   [ { "name", "state": "pass"|"fail"|"timeout"|"skipped"|"not-run"|"not-configured", "filesChecked" } ],
                   "gate":     { "stops", "blocks", "final" (null = no gate run) },
                   "caught":   { "total", "byStage": { "<stage>": n } },
                   "formatOnEdit": { "total", "ok", "failed", "skipped", "timeout" },
@@ -221,7 +244,9 @@ The log is local: it stays in `.harness/state/` (which ignores itself in git), i
 The full lists are the "Known gaps" of each step in [`docs/ROADMAP.md`](docs/ROADMAP.md#completion-log). The main ones:
 
 - The guards are pattern matching, not a sandbox. Variables (including `echo "$VAR" | bash`), aliases, encoded commands and scripts written to a file and then run get past `guard-bash`. Text piped into a shell is checked only when it comes from `echo` or `printf` (also through `cat` or `tee`), as is a here-string (`bash <<< '…'`); `cat file | bash`, `python -c … | sh`, `base64 -d | sh` and `… | source /dev/stdin` aren't, nor is text from a group or subshell (`{ echo '…'; } | bash`), escapes other than `\n` (tab, octal, hex), a zsh long option with a value (`echo '…' | zsh --emulate sh`), or a `-c` script that starts another shell to read it (`echo '…' | bash -c bash`). A redirect set apart by a space on the `echo` (or on `cat`) is taken to mean nothing is piped, though zsh pipes it as well (`echo '…' > f | bash`).
-- "Changed files" means everything uncommitted, including work from before the session, so the gate can block on someone else's in-progress change. Work committed mid-turn isn't checked by the gate.
+- The [session scope](#session-scope) says which files the gate passes to checks; it can't confine a whole-project command to them, and it can't tell the session's edits from yours or a concurrent session's. Work left uncommitted before `/clear` is not checked by the new session until it changes, and commits that left the checked-out tree aren't checked.
+- A command that hangs inside a file list split over several runs doesn't block: the gate allows the stop, says the stage did not run and records no pass.
+- A large change set (after a pull or a branch switch) can make a stage run past `stopGate.timeoutSec`. If its file list fits in one command, that is an ordinary timeout: it blocks, up to `maxAttempts` on each turn that stops, for the rest of the session. A new session, or a longer limit, ends it.
 - Related-test quality depends on the tool (see above). Rust has no related-test mode, so `harness-init` proposes no test command for it.
 - `harness-init` finds monorepo packages only in the root's subdirectories and in children of `apps/`, `packages/` and `services/`, not from workspace globs such as `pnpm-workspace.yaml`. Within one directory only the first stack with commands is proposed.
 - `.env.example` is protected by the defaults (it matches `.env.*`). To let the agent edit it, list it in `allowPaths`.

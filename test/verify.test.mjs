@@ -4,7 +4,7 @@ import { loadConfig } from "../lib/config.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildCommand, pathArg, planStage, runStage, shellQuote, stageFiles } from "../lib/verify.mjs";
+import { MAX_COMMAND_BYTES, buildCommand, pathArg, planBatches, planStage, runStage, shellQuote, stageFiles } from "../lib/verify.mjs";
 import { makeProject, writeFile } from "./helpers.mjs";
 
 const cmd = (run) => (run === undefined ? undefined : { run });
@@ -255,3 +255,123 @@ async function waitFor(check, ms = 5000) {
     await new Promise((r) => setTimeout(r, 25));
   }
 }
+
+test("planBatches: a long file list is split into commands that fit, with every file in exactly one", () => {
+  const files = ["a/1.ts", "a/2.ts", "b/3.ts", "b/it's 4.ts", "c/-5.ts", "é/6.ts", "7.ts"];
+  const cases = [
+    ["{files}", { run: "x {files}" }, 20],
+    ["{files} twice", { run: "x {files} && y {files}" }, 40],
+    ["{files} and {dirs}", { run: "x {dirs} -- {files}" }, 30],
+    ["{dirs} alone", { run: "x {dirs}" }, 8],
+    ["a filter", { run: "x {files}", files: ["a/**", "b/**"] }, 20],
+    ["a cwd", { run: "x {files}", cwd: "a" }, 8],
+  ];
+  for (const [name, entry, max] of cases) {
+    const whole = planStage("test", entry, files);
+    const plans = planBatches("test", entry, files, max);
+    assert.ok(plans.length > 1, name);
+    assert.deepEqual(plans.flatMap((p) => p.checked).sort(), [...whole.checked].sort(), name);
+    assert.equal(plans.reduce((n, p) => n + p.fileCount, 0), whole.fileCount, name);
+    for (const p of plans) {
+      assert.ok(Buffer.byteLength(p.command) <= max || p.fileCount === 1 || name === "{dirs} alone", `${name}: ${p.command}`);
+      assert.equal(p.cwd, entry.cwd, name);
+    }
+  }
+  const dirs = planBatches("test", { run: "x {dirs}" }, files, 8).flatMap((p) => p.command.split(" ").slice(1));
+  assert.equal(new Set(dirs).size, dirs.length, "no directory is passed twice");
+  assert.deepEqual(planBatches("format", { run: "fmt" }, ["aa.ts", "bb.ts"], 10).map((p) => p.command), ["fmt aa.ts", "fmt bb.ts"]);
+  assert.deepEqual(planBatches("test", { run: "x {files}" }, ["a-name-longer-than-the-limit.ts"], 5).length, 1);
+  assert.deepEqual(planBatches("test", { run: "x {files}" }, [], 5), []);
+  assert.equal(planBatches("typecheck", { run: "tsc" }, files, 1).length, 1, "a whole-project command is never split");
+});
+
+/** `n` paths of about 60 bytes: 5,000 of them are far over one argument's limit on Linux, 30,000 on macOS. */
+const many = (n) => Array.from({ length: n }, (_, i) => `packages/web-application/src/components/Component${i}.test.tsx`);
+
+/** A stage command that appends its arguments to `seen.log`, and fails on one named `fail`. */
+function logging(extra = {}) {
+  const config = project({ test: "node log.cjs {files}", ...extra });
+  writeFile(
+    config.root,
+    "log.cjs",
+    `const args = process.argv.slice(2); require("fs").appendFileSync("seen.log", args.join("\\n") + "\\n--\\n");
+     if (args.includes("fail")) process.exit(1);`,
+  );
+  const runs = () => readFileSync(join(config.root, "seen.log"), "utf8").split("--\n").slice(0, -1).map((r) => r.split("\n").slice(0, -1));
+  return { config, runs };
+}
+
+test("runStage checks every file of a list too long for one command", async () => {
+  for (const n of [5_000, 30_000]) {
+    const { config, runs } = logging();
+    const files = many(n);
+    const r = await runStage("test", config, files);
+    assert.deepEqual([r.ok, r.fileCount, r.checkedCount, r.notRun], [true, n, n, undefined], r.output);
+    assert.ok(runs().length > 1);
+    assert.deepEqual(runs().flat(), files);
+    for (const command of r.commands) assert.ok(Buffer.byteLength(command) <= MAX_COMMAND_BYTES);
+    assert.equal(r.commands.length, runs().length);
+  }
+});
+
+test("runStage stops at the first failing batch and reports it", async () => {
+  const { config, runs } = logging();
+  const r = await runStage("test", config, ["a", "fail", "b"], { maxCommandBytes: 1 });
+  assert.deepEqual([r.ok, r.exitCode, r.notRun, r.command], [false, 1, undefined, "node log.cjs fail"]);
+  assert.deepEqual(runs(), [["a"], ["fail"]]);
+});
+
+// Longer than any system passes to a process.
+const UNSTARTABLE = `true # ${"x".repeat(2_000_000)}`;
+
+test("runStage marks a command that can't be started as not run, still running the others", async () => {
+  const cases = [
+    { name: "too long", test: UNSTARTABLE, why: /could not start: .*E2BIG/, runs: 0 },
+    { name: "a cwd that isn't there", test: { run: "true", cwd: "gone" }, why: /could not start: .*ENOENT/, runs: 0 },
+    { name: "a later entry still runs", test: [UNSTARTABLE, "node log.cjs {files}"], why: /E2BIG/, runs: 1 },
+  ];
+  for (const { name, test: stage, why, runs: expected } of cases) {
+    const { config, runs } = logging({ test: stage });
+    const r = await runStage("test", config, ["gone/a.ts"]);
+    assert.deepEqual([r.ok, r.skipped, r.exitCode], [false, false, null], name);
+    assert.match(r.notRun, why, name);
+    if (expected) assert.equal(runs().length, expected, name);
+  }
+  const { config } = logging({ test: [UNSTARTABLE, "exit 3"] });
+  const failed = await runStage("test", config, ["a"]);
+  assert.deepEqual([failed.exitCode, failed.notRun], [3, undefined], "a real failure is the result");
+});
+
+test("runStage: running out of time is 'not run' only for a list split over several runs", async () => {
+  const slow = `node -e "setTimeout(() => {}, 20000)" -- {files}`;
+  const split = await runStage("test", project({ test: slow }), ["a", "b"], { timeoutMs: 200, maxCommandBytes: 1 });
+  assert.deepEqual([split.ok, split.timedOut], [false, true]);
+  assert.match(split.notRun, /ran out of time \(0\.2s\) on a file list split over several runs/);
+  const single = await runStage("test", project({ test: slow }), ["a", "b"], { timeoutMs: 200 });
+  assert.deepEqual([single.timedOut, single.notRun], [true, undefined]);
+});
+
+test("runStage: with several entries, the one that timed out decides between a failure and 'not run'", async () => {
+  const hang = `node -e "setTimeout(() => {}, 20000)"`;
+  const slow = `node -e "setTimeout(() => {}, 400)" -- {files}`;
+  const cases = [
+    { name: "a hang after a split entry that was quick", entries: ["true {files}", hang], limit: 4000, notRun: false },
+    { name: "a hang before the split entry", entries: [hang, "true {files}"], limit: 1000, notRun: false },
+    { name: "a split entry that hangs after a whole-project one", entries: ["true", `${hang} -- {files}`], limit: 1000, notRun: true },
+    { name: "split entries that used most of the limit", entries: [slow, hang], limit: 1400, notRun: true },
+  ];
+  for (const { name, entries, limit, notRun } of cases) {
+    // One byte per command: every list of two files is split.
+    const r = await runStage("test", project({ test: entries }), ["a", "b"], { timeoutMs: limit, maxCommandBytes: 1 });
+    assert.deepEqual([r.ok, r.timedOut, r.notRun !== undefined], [false, true, notRun], name);
+  }
+});
+
+test("runStage: the batches share the stage's one time limit", async () => {
+  const config = project({ test: `node -e "setTimeout(() => {}, 150)" -- {files}` });
+  const started = Date.now();
+  const r = await runStage("test", config, many(50), { timeoutMs: 600, maxCommandBytes: 1 });
+  assert.match(r.notRun, /ran out of time/);
+  assert.ok(r.checkedCount < 50);
+  assert.ok(Date.now() - started < 5000);
+});
