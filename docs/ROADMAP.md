@@ -846,5 +846,16 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - Over-checks: files brought in by pull, merge, rebase, reset or branch switch; edits by the user or a concurrent session; nested repositories and files past the limits, which are always in scope.
 - After `/clear`, failing work the previous session left isn't checked until it changes; commits it made aren't mentioned.
 - Whole-project commands still read left-out files and can fail because of them.
-- A very large change set can exceed the command-line limit in a `{files}` command; the stage fails with `could not start` (reproduced: `spawn E2BIG`) and blocks until the gate gives up. Not new, but a branch switch can now reach it.
+- A large change set that fits in one command can still run a stage past `stopGate.timeoutSec`, which blocks (up to `maxAttempts` a turn) for the rest of the session. Not fixed: a hanging test looks the same.
+- A batched command runs more than once, so a tool that judges the whole list (a coverage threshold, "no related tests" as an error) may fail on a share of it. Batches stop at the first failure.
+- A shell that starts but can't run the tool (exit 126 or 127) still blocks, as before.
+- A stage reported as not run saves no fingerprint, so every later stop runs the checks again, up to the stage's time limit.
 - The gate's state file is still read-modify-written without a lock, so concurrent sessions can lose an attempt count or repeat a notice.
+
+**Review round 1** (PR #20, two blocking)
+- **Long file lists (blocking).** A branch switch of 15,000 files made the command impossible to start, and the gate blocked on it every turn. `planBatches` in `lib/verify.mjs` now splits `{files}`, `{dirs}` and `format` lists so no command exceeds 100,000 bytes, under the stage's one time limit; `verify` uses it too, which also closes step 4's `verify --all` argument-limit gap. A command that still can't be started, or a batched list that runs out of time, returns `notRun`: the gate runs the other stages, allows the stop with a "did not run" notice, resets the attempt count, saves no fingerprint and records `not-run`; `verify` exits 1.
+- **Left-out warning (blocking).** `runHook`'s 9,500-character cap cut it off. The warnings now come before the command and output, the command is shortened to 1,000 characters, names to 120, and the output gets the remaining room.
+- A directory where commits differ (submodule bump, file turned into a directory) is listed as deleted, so it never reaches `{files}`.
+- A block reason says when `HEAD` moved a file, and asks the agent to tell the user before editing code it didn't write.
+- README names every source of a `fork` start. Tests added for submodules, file and directory swaps, and a snapshot that appears during a run (the lost-snapshot case already had one).
+- Verified: `npm test` 780/780. The reviewer's scripts: 15,000 files pass in one stop; the submodule and file-to-directory paths are listed as deleted; all three block reasons keep the warning and aren't truncated. Removing the fingerprint guard fails both snapshot-change tests.

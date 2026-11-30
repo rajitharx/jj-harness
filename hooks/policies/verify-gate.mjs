@@ -4,6 +4,8 @@
 // What the session changed, committed or not, comes from lib/session-scope.mjs;
 // without a snapshot from SessionStart it is every file that differs from HEAD.
 // Uncommitted files left out as older than the session are counted for the user.
+// A check that couldn't be done (see `notRun` in lib/verify.mjs) never blocks,
+// since the agent can't fix it, and never counts as a pass.
 // Whenever it lets the stop through after looking at changes, it tells the
 // user what happened with a notice: which checks passed or were skipped, or
 // why it allowed the stop with checks unfinished. The agent's last message is
@@ -30,8 +32,13 @@ import { CHECK_STAGES, describeRun, runStage, stageFiles, tail } from "../../lib
 const GATE_STAGES = CHECK_STAGES;
 const STATE_FILE = "verify-gate.json";
 const OUTPUT_TAIL = 8 * 1024;
-// Left-out files named in a block reason.
+// runHook cuts a longer reason from the end (lib/harness.mjs), so a block reason
+// is built to fit: its other parts are bounded and the output gets what is left.
+const MAX_REASON = 9500;
+const MAX_COMMAND_SHOWN = 1000;
+// Left-out files named in a block reason, and how much of each name.
 const MAX_LEFT_OUT_NAMED = 5;
+const MAX_NAME_SHOWN = 120;
 // Forget attempt counts of old sessions so the state file stays small.
 const MAX_SESSIONS = 20;
 // Overall budget for one Stop, kept below the Stop hook's 900 s timeout in
@@ -97,8 +104,10 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
     };
   }
 
-  /** @type {[string, "passed" | "skipped", number | undefined][]} */
+  /** @type {[string, "passed" | "skipped" | "not-run", number | undefined][]} */
   const done = [];
+  /** @type {string[]}  Why each check that couldn't be done wasn't. */
+  const notRun = [];
   for (const stage of stages) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return tell(deadlinePassed(stage, done, log, metrics("deadline")));
@@ -112,6 +121,12 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
       continue;
     }
     if (result.timedOut && Date.now() >= deadline) return tell(deadlinePassed(stage, done, log, metrics("deadline")));
+    if (result.notRun) {
+      log(`verify-gate: the ${stage} stage did not run (${result.notRun}); not blocking on it`);
+      done.push([stage, "not-run"]);
+      notRun.push(`${stage}: ${result.notRun}`);
+      continue;
+    }
     state.attempts[session] = attempts + 1;
     // Fail open: a block whose count can't be saved would never reach maxAttempts.
     if (!writeState(config.root, state, log)) {
@@ -123,7 +138,16 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
         ),
       );
     }
-    return { kind: "block", reason: blockReason(stage, result, config, attempts + 1, leftOut), metrics: metrics("block") };
+    const reason = blockReason(stage, result, config, attempts + 1, { leftOut, headMoved: scope.headMoved });
+    return { kind: "block", reason, metrics: metrics("block") };
+  }
+
+  if (notRun.length) {
+    // Not a pass: no fingerprint, so the next stop tries again.
+    delete state.attempts[session];
+    writeState(config.root, state, log);
+    const text = `${stageSummary(done)} · not a pass, but the stop is allowed. ${notRun.join("; ")}.`;
+    return { ...tell(notice(text)), metrics: metrics("not-run") };
   }
 
   // Fingerprint after the run, so files the checks themselves touch don't force a re-run.
@@ -157,10 +181,10 @@ class StageLog {
   }
 
   add(stage, result, ms) {
-    const ran = !result.skipped;
+    const ran = !result.skipped && !result.notRun;
     this.#ran.set(stage, {
       ran,
-      result: result.skipped ? "skipped" : result.ok ? "pass" : result.timedOut ? "timeout" : "fail",
+      result: result.skipped ? "skipped" : result.ok ? "pass" : result.timedOut ? "timeout" : result.notRun ? "skipped" : "fail",
       filesChecked: ran ? Math.min(result.checkedCount ?? this.changedFiles, this.changedFiles) : 0,
       ms,
     });
@@ -190,7 +214,7 @@ function notice(text) {
 function stageSummary(done) {
   return done
     .map(([stage, outcome, count]) => {
-      if (outcome !== "passed") return `${stage} skipped`;
+      if (outcome !== "passed") return outcome === "not-run" ? `${stage} did not run` : `${stage} skipped`;
       return count === undefined ? `${stage} ✓` : `${stage} ✓ (${count} file${count === 1 ? "" : "s"})`;
     })
     .join(" ");
@@ -246,32 +270,45 @@ function fingerprint(config, { scoped, files }, session) {
   return h.digest("hex");
 }
 
-function blockReason(stage, result, config, attempt, leftOut) {
+function blockReason(stage, result, config, attempt, { leftOut, headMoved }) {
   const why = result.timedOut
     ? `timed out after ${config.stopGate.timeoutSec}s (stopGate.timeoutSec)`
     : result.exitCode === null
       ? "could not run"
       : `exited with code ${result.exitCode}`;
-  const output = tail(result.output, OUTPUT_TAIL) || "(no output)";
-  const named = leftOut.slice(0, MAX_LEFT_OUT_NAMED).map((f) => f.path);
-  if (leftOut.length > named.length) named.push(`… (+${leftOut.length - named.length} more)`);
-  const aside = leftOut.length
-    ? [
-        `Not counted as this session's changes: ${earlier(leftOut.length)} (${named.join(", ")}). ` +
-          "A command that checks the whole project still sees them; if the failure is only in those, " +
-          "tell the user rather than changing their work.",
-      ]
-    : [];
-  return [
-    `Verify gate: the ${stage} stage failed; it ${why}.`,
-    `Command: ${describeRun(result)}`,
-    `Output (last ${OUTPUT_TAIL / 1024} KB):`,
-    output,
+  // What the agent must know before editing anything comes first.
+  const head = [`Verify gate: the ${stage} stage failed; it ${why}.`];
+  if (headMoved) {
+    head.push(
+      "HEAD moved during this session, and every file that changed with it is checked: after a pull, merge, " +
+        "rebase, reset or branch switch that includes code you didn't write. If the failure is in such code, " +
+        "tell the user before editing it.",
+    );
+  }
+  if (leftOut.length) {
+    const named = leftOut.slice(0, MAX_LEFT_OUT_NAMED).map(({ path }) =>
+      path.length > MAX_NAME_SHOWN ? `…${path.slice(1 - MAX_NAME_SHOWN)}` : path,
+    );
+    if (leftOut.length > named.length) named.push(`… (+${leftOut.length - named.length} more)`);
+    head.push(
+      `Not counted as this session's changes: ${earlier(leftOut.length)} (${named.join(", ")}). ` +
+        "A command that checks the whole project still sees them; if the failure is only in those, " +
+        "tell the user rather than changing their work.",
+    );
+  }
+  const command = describeRun(result);
+  const cut = command.length - MAX_COMMAND_SHOWN;
+  head.push(`Command: ${cut > 0 ? `${command.slice(0, MAX_COMMAND_SHOWN)}… [${cut} more characters]` : command}`);
+  head.push(`Output (last ${OUTPUT_TAIL / 1024} KB at most):`);
+  const foot = [
     "",
     `Fix the failure, then finish again: the gate will re-run lint, typecheck and test on the changed files. ` +
       `(Attempt ${attempt} of ${config.stopGate.maxAttempts}.)`,
-    ...aside,
-  ].join("\n");
+  ];
+  // 100 covers the line breaks around the output and `tail`'s own marker.
+  const room = MAX_REASON - [...head, ...foot].join("\n").length - 100;
+  const output = tail(result.output, Math.min(OUTPUT_TAIL, room)) || "(no output)";
+  return [...head, output, ...foot].join("\n");
 }
 
 /**

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../lib/config.mjs";
 import { verifyGate } from "../hooks/policies/verify-gate.mjs";
 import { saveSnapshot } from "../lib/session-scope.mjs";
+import { runHook } from "../lib/harness.mjs";
 import { bare, git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
 const PASS = "exit 0";
@@ -790,4 +791,135 @@ test("session scope: without a usable snapshot the gate checks every uncommitted
     assert.equal(metrics.excludedFiles, 0, name);
     assert.deepEqual(r.runs(), ["src/old.ts"], name);
   }
+});
+
+// ---------------------------------------------------------------- checks that can't run, long lists, block reasons
+
+// Longer than any system passes to a process.
+const UNSTARTABLE = `true # ${"x".repeat(2_000_000)}`;
+const savedState = (root) => JSON.parse(readFileSync(join(root, ".harness/state/verify-gate.json"), "utf8"));
+
+test("a command that can't be started never blocks and is never recorded as a pass", async () => {
+  const later = counter(0);
+  const root = repo({ lint: UNSTARTABLE, test: later.cmd });
+  touch(root);
+  for (let i = 0; i < 5; i++) {
+    const { verdict, metrics, logs } = await stop(root, { stop_hook_active: i > 0 });
+    assert.equal(verdict.kind, "notice");
+    assert.match(
+      verdict.text,
+      /^harness: lint did not run test ✓ · not a pass, but the stop is allowed\. lint: could not start: .*E2BIG.*\.$/,
+    );
+    assert.equal(metrics.outcome, "not-run");
+    assert.deepEqual(metrics.stages.map((s) => [s.name, s.ran, s.filesChecked]), [["lint", false, 0], ["typecheck", false, 0], ["test", true, 1]]);
+    assert.match(logs.join("\n"), /lint stage did not run/);
+  }
+  assert.equal(later.runs(), 5, "nothing was fingerprinted, so each stop checks again");
+  assert.deepEqual(savedState(root), { fingerprint: null, attempts: {} });
+});
+
+test("a real failure still blocks beside a command that can't be started, and the counter still bounds it", async () => {
+  const root = repo({ lint: UNSTARTABLE, test: FAIL }, { maxAttempts: 2 });
+  touch(root);
+  const kinds = [];
+  for (let i = 0; i < 3; i++) kinds.push((await stop(root, { stop_hook_active: i > 0 })).verdict.kind);
+  assert.deepEqual(kinds, ["block", "block", "notice"]);
+});
+
+test("a command that can't be started resets the attempt count and leaves an earlier pass alone", async () => {
+  const root = repo({ test: "true" });
+  touch(root);
+  writeFile(root, ".harness/state/verify-gate.json", JSON.stringify({ fingerprint: "a".repeat(64), attempts: { s1: 2, s2: 1 } }));
+  writeFile(root, ".harness/config.json", JSON.stringify({ verify: { test: UNSTARTABLE } }));
+  await stop(root);
+  assert.deepEqual(savedState(root), { fingerprint: "a".repeat(64), attempts: { s2: 1 } });
+});
+
+test("session scope: a branch switch bringing a very long list is checked in full and doesn't block", async () => {
+  const r = recorder();
+  const root = repo({ test: r.cmd });
+  const dir = "packages/web-application/src/components";
+  const n = 3000;
+  git(root, "checkout", "-q", "-b", "other");
+  for (let i = 0; i < n; i++) writeFile(root, `${dir}/SomeComponentName${i}.test.tsx`, `${i}\n`);
+  commitAll(root);
+  git(root, "checkout", "-q", "-");
+  begin(root);
+  git(root, "checkout", "-q", "other");
+  const { verdict, metrics } = await stop(root);
+  assert.deepEqual(verdict, { kind: "notice", text: `harness: test ✓ (${n} files)` });
+  assert.ok(r.runs().length > 1, "split over several commands");
+  assert.equal(new Set(r.runs().flatMap((line) => line.split(","))).size, n);
+  assert.equal(metrics.stages.find((s) => s.name === "test").filesChecked, n);
+  assert.deepEqual((await stop(root)).verdict, { kind: "allow" });
+});
+
+test("a long list that runs out of time is not run, not a block", async () => {
+  const root = repo({ test: `node -e "setTimeout(() => {}, 30000)" -- {files}` }, { timeoutSec: 1 });
+  const long = "d".repeat(200);
+  for (let i = 0; i < 600; i++) writeFile(root, `${long}/${long.slice(0, 100)}${i}.ts`, "x");
+  const { verdict, metrics } = await stop(root);
+  assert.equal(verdict.kind, "notice");
+  assert.match(verdict.text, /test did not run · not a pass.*ran out of time \(1s\) on a file list split over several runs/);
+  assert.equal(metrics.outcome, "not-run");
+});
+
+test("session scope: the left-out warning and the instructions survive runHook's cap, whatever the sizes", async () => {
+  const noisy = `node -e "for (let i = 0; i < 2000; i++) console.log('error line ' + i); console.log('THE-END'); process.exit(1)"`;
+  const dir = `packages/web/${"deeply-nested-directory-name/".repeat(7)}`;
+  const cases = [
+    { name: "long output and many files", lint: `${noisy} -- {files}`, session: 25, earlier: 2 },
+    { name: "a very long command, long output and long left-out names", lint: `${noisy} -- {files}`, session: 400, earlier: 8, prefix: dir },
+    { name: "a long command as written", lint: `${noisy} # ${"c".repeat(20_000)}`, session: 1, earlier: 1 },
+  ];
+  for (const { name, lint, session, earlier, prefix = "" } of cases) {
+    const root = repo({ lint });
+    git(root, "checkout", "-q", "-b", "other");
+    writeFile(root, "upstream.ts", "u\n");
+    commitAll(root);
+    git(root, "checkout", "-q", "-");
+    for (let i = 0; i < earlier; i++) writeFile(root, `${prefix}earlier${i}.ts`, "wip\n");
+    const input = { cwd: root, session_id: "s1" };
+    const quiet = { log: () => {} };
+    await runHook("SessionStart", { ...input, source: "startup" }, quiet);
+    git(root, "checkout", "-q", "other");
+    for (let i = 0; i < session; i++) writeFile(root, `${prefix}Component${i}.tsx`, "x\n");
+    const { reason } = (await runHook("Stop", input, quiet)).output;
+    assert.ok(reason.length <= 9500, `${name}: ${reason.length}`);
+    for (const part of [
+      /HEAD moved during this session/,
+      /tell the user before editing it/,
+      new RegExp(`Not counted as this session's changes: ${earlier} uncommitted`),
+      /tell the user rather than changing their work/,
+      /^Command: node -e/m,
+      /THE-END/,
+      /Fix the failure.*\(Attempt 1 of 3\.\)$/,
+    ]) {
+      assert.match(reason, part, name);
+    }
+    assert.doesNotMatch(reason, /…\[truncated\]/, name);
+  }
+});
+
+test("session scope: the HEAD note appears only when HEAD moved", async () => {
+  const root = repo({ test: FAIL });
+  begin(root);
+  touch(root);
+  assert.doesNotMatch((await stop(root)).verdict.reason, /HEAD moved/);
+  commitAll(root);
+  assert.match((await stop(root)).verdict.reason, /HEAD moved during this session/);
+});
+
+test("session scope: a snapshot that becomes usable during a run doesn't mark the wider list as passed either", async () => {
+  // The snapshot is out of the way when the gate starts, and the check puts it back.
+  const root = repo({ test: PASS });
+  begin(root);
+  const dir = ".harness/state/sessions";
+  const [name] = readdirSync(join(root, dir));
+  renameSync(join(root, dir, name), join(root, dir, "held"));
+  writeFile(root, ".harness/config.json", JSON.stringify({ verify: { test: `mv ${dir}/held ${dir}/${name}` } }));
+  touch(root);
+  assert.equal((await stop(root)).verdict.kind, "notice");
+  assert.ok(existsSync(join(root, dir, name)), "the check ran and restored it");
+  assert.equal(savedState(root).fingerprint, null);
 });

@@ -291,6 +291,86 @@ test("what a session changed: `before` is the state it started in, `act` what ha
   }
 });
 
+/** A repo with `source`'s repo added as the submodule vendor/sub, and committed. */
+function withSubmodule(source) {
+  const root = repo();
+  git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", pathToFileURL(source).href, "vendor/sub");
+  git(root, "commit", "-q", "-m", "add submodule");
+  return root;
+}
+
+test("a directory is never listed as a file to check: submodules and file-to-directory changes", () => {
+  const source = repo();
+  const bump = (root) => {
+    writeFile(source, "a.ts", `${Math.random()}\n`);
+    commit(source);
+    git(join(root, "vendor/sub"), "pull", "-q");
+  };
+  const cases = [
+    {
+      name: "a committed submodule bump",
+      make: () => withSubmodule(source),
+      act: (r) => (bump(r), git(r, "commit", "-q", "-a", "-m", "bump")),
+      files: ["-vendor/sub"],
+    },
+    {
+      name: "a submodule moved by a branch switch",
+      make: () => {
+        const r = withSubmodule(source);
+        git(r, "checkout", "-q", "-b", "bumped");
+        bump(r);
+        git(r, "commit", "-q", "-a", "-m", "bump");
+        git(r, "checkout", "-q", "-");
+        git(r, "submodule", "update", "-q");
+        return r;
+      },
+      act: (r) => git(r, "checkout", "-q", "bumped"),
+      files: ["-vendor/sub"],
+    },
+    {
+      name: "a submodule dirty at the start and clean again",
+      make: () => withSubmodule(source),
+      before: (r) => writeFile(r, "vendor/sub/a.ts", "wip\n"),
+      act: (r) => git(join(r, "vendor/sub"), "checkout", "-q", "--", "a.ts"),
+      files: ["-vendor/sub"],
+    },
+    {
+      name: "a file committed as a directory",
+      make: repo,
+      act: (r) => (rmSync(join(r, "a.ts")), writeFile(r, "a.ts/inner.ts", "i\n"), commit(r)),
+      files: ["-a.ts", "a.ts/inner.ts"],
+    },
+    {
+      name: "a directory committed as a file",
+      make: repo,
+      act: (r) => (rmSync(join(r, "src"), { recursive: true }), writeFile(r, "src", "now a file\n"), commit(r)),
+      files: ["src", "-src/d.ts"],
+    },
+  ];
+  for (const { name, make, before, act, files } of cases) {
+    const root = make();
+    before?.(root);
+    start(root);
+    act(root);
+    assert.deepEqual(scope(root).files, files, name);
+  }
+});
+
+test("headMoved: only when the snapshot's commit and HEAD differ in a file under the root", () => {
+  const cases = [
+    ["uncommitted work", (r) => writeFile(r, "a.ts", "x\n"), false],
+    ["a message-only amend", (r) => git(r, "commit", "-q", "--amend", "-m", "again"), false],
+    ["a commit", (r) => (writeFile(r, "a.ts", "x\n"), commit(r)), true],
+    ["a branch switch", (r) => (sideBranch(r, "other", "o.ts"), git(r, "checkout", "-q", "other")), true],
+  ];
+  for (const [name, act, expected] of cases) {
+    const root = repo();
+    start(root);
+    act(root);
+    assert.equal(sessionScope(root, "s1").headMoved, expected, name);
+  }
+});
+
 test("pull: commits fetched during the session are in scope", () => {
   const origin = repo();
   const clone = mkdtempSync(join(tmpdir(), "harness-clone-"));
@@ -432,7 +512,7 @@ test("no session id, no git or no snapshot: not scoped, and no state is created"
     assert.equal(saveSnapshot(root, session, "startup", { log: assert.fail }), false);
     writeFile(root, "a.ts", "x\n");
     const got = sessionScope(root, session, { log: assert.fail });
-    assert.deepEqual(got, { scoped: false, files: [{ path: "a.ts", deleted: false }], excluded: [] });
+    assert.deepEqual(got, { scoped: false, headMoved: false, files: [{ path: "a.ts", deleted: false }], excluded: [] });
     assert.equal(existsSync(join(root, ".harness/state")), false);
   }
   const plain = makeProject({});
