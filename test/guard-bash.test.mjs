@@ -218,6 +218,7 @@ const MUST_BLOCK = [
   "bash <<< 'rm -rf /' $A $B",
   "bash <<< 'rm -rf /' -- $FLAGS",
   "bash <<< 'rm -rf /' -$FLAGS",
+  "bash <<< 'rm -rf /' -x$FLAGS",
   "bash -x <<< 'rm -rf /' $FLAGS",
   "sudo bash 2>&1 <<< 'rm -rf /' $FLAGS",
   // `>!`: blocked if either bash (the next word is an argument) or zsh (it is the file) would run it

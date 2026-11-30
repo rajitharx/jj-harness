@@ -29,7 +29,7 @@ const PROTECTED_BRANCHES = new Set(["main", "master"]);
 // Names a shell can be given for the script file that is its own stdin.
 const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 // An argument known only at run time (`$FLAGS`, `$(…)`), which may expand to nothing.
-const MAY_VANISH = /^[-+]?[$`]/;
+const MAY_VANISH = /^(?:[-+][a-zA-Z]*)?[$`]/;
 // A redirection operator starting at `<` or `>`: `>`, `>>`, `>&`, `>|`, `<&`, `<>`, zsh's `>!`.
 const REDIRECT_OP = /[<>](?:>(?!\())?(?:&(?!&)|(?<=>)\||!(?=\s|$))?/y;
 // Longest text a recycled `printf` format is expanded to.
