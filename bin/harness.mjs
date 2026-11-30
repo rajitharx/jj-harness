@@ -2,8 +2,9 @@
 // The harness CLI: the small surface the skills call.
 //   init [--write] [--force-config]   propose (or write) config, CLAUDE.md, AGENTS.md, progress.md
 //   verify [--all | --base <ref>]     run lint, typecheck and test on the changed files
-//   stats [--session <id> | --last | --since <when>] [--json]
-//                                     report what the harness did (from .harness/state/metrics.jsonl)
+//   stats [--session <id> | --last | --since <when>] [--escapes [--offline]] [--json]
+//                                     report what the harness did (from .harness/state/metrics.jsonl);
+//                                     --escapes also looks for problems reported later (git, and gh)
 // Exit codes: 0 ok (for verify, also "nothing ran", which it prints and is not a
 // pass; for stats, also "no data"), 1 checks failed or init refused, 2 usage,
 // config, git or state-dir error (including an unknown --base ref).
@@ -12,9 +13,10 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_PATH, ConfigError, PROGRESS_PATH, defaultConfig, loadConfig, stageEntries, validateConfig } from "../lib/config.mjs";
 import { detectProject } from "../lib/detect.mjs";
+import { DEFAULT_DAYS, PassRecordsError, findEscapes } from "../lib/escapes.mjs";
 import { BaseRefError, changedFiles, trackedFiles } from "../lib/git.mjs";
 import { readMetrics } from "../lib/metrics.mjs";
-import { buildReport, parseSince, renderReport } from "../lib/stats.mjs";
+import { buildReport, parseSince, renderReport, withEscapes } from "../lib/stats.mjs";
 import { CHECK_STAGES, describeRun, runStage, stageFiles, tail } from "../lib/verify.mjs";
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,7 +32,7 @@ const OUTPUT_TAIL = 4000;
 export const COMMANDS = {
   init: { flags: ["--write", "--force-config"], options: ["--packages"], run: init },
   verify: { flags: ["--all"], options: ["--base"], run: verify },
-  stats: { flags: ["--last", "--json"], options: ["--session", "--since"], run: stats },
+  stats: { flags: ["--last", "--json", "--escapes", "--offline"], options: ["--session", "--since"], run: stats },
 };
 export const SUBCOMMANDS = Object.keys(COMMANDS);
 
@@ -42,16 +44,21 @@ const USAGE = `usage: harness.mjs <command> [flags]
   verify [--all | --base <ref>]    run lint, typecheck and test on the files that differ from HEAD;
                                    --base <ref>: plus the files the branch changed (git diff <ref>...HEAD),
                                    for checking committed work; --all: every tracked file
-  stats [--session <id> | --last | --since <when>] [--json]
+  stats [--session <id> | --last | --since <when>] [--escapes [--offline]] [--json]
                                    what the harness did: verification coverage, stages, gate outcomes,
                                    failures caught, formatter results, guard denies. --last (default): the
                                    most recent session with a gate run; --since <7d | 24h | ISO date>: every
-                                   session since then; --json: the same numbers as one object
+                                   session since then; --json: the same numbers as one object.
+                                   --escapes: also list problems reported later (reverts and fix-ups in git
+                                   log; failed CI runs and reviews through gh, which uses the network) and
+                                   the gate passes that recorded the same file content; they are looked for
+                                   over --since, else the last 30 days. --offline: git only, no gh
 
 verify prints one line per stage, then "verify: passed", "verify: failed (<stages>)" or
 "verify: nothing ran". Exit codes: 0 passed, or nothing ran (no check executed, which is
 not a pass); 1 a check failed; 2 a usage, config or git error, or an unknown --base ref.
-stats exits 0 after printing a report or "stats: no data", and 2 for a usage error or an unreadable state directory.`;
+stats exits 0 after printing a report or "stats: no data" (also when --escapes couldn't check a source, which
+it says), and 2 for a usage error or an unreadable state directory.`;
 
 /**
  * Run the CLI. Returns the exit code instead of exiting, so tests can call it.
@@ -313,6 +320,10 @@ async function stats(flags, { cwd, out, err, options = {} }) {
     err(`stats: ${chosen.join(" and ")} can't be combined\n${USAGE}\n`);
     return 2;
   }
+  if (flags.has("--offline") && !flags.has("--escapes")) {
+    err(`stats: --offline needs --escapes\n${USAGE}\n`);
+    return 2;
+  }
   let since;
   if ("--since" in options) {
     since = parseSince(options["--since"], new Date());
@@ -331,7 +342,19 @@ async function stats(flags, { cwd, out, err, options = {} }) {
     err(`stats: could not read the metrics log in ${root}/.harness/state (${String(e?.message ?? e).split("\n")[0]})\n`);
     return 2;
   }
-  const report = buildReport(entries, { scope, session: options["--session"] });
+  let report = buildReport(entries, { scope, session: options["--session"] });
+  if (flags.has("--escapes")) {
+    const now = new Date();
+    try {
+      const from = since ?? new Date(now.getTime() - DEFAULT_DAYS * 86_400_000);
+      report = withEscapes(report, findEscapes(root, { since: from, now, offline: flags.has("--offline") }));
+    } catch (e) {
+      // A git or gh failure is part of the report, so this is the records or a fault here.
+      const what = e instanceof PassRecordsError ? `could not read the pass records in ${root}/.harness/state` : "--escapes failed";
+      err(`stats: ${what} (${String(e?.message ?? e).split("\n")[0]})\n`);
+      return 2;
+    }
+  }
   if (flags.has("--json")) out(`${JSON.stringify(report, null, 2)}\n`);
   else out(`${renderReport(report)}\n`);
   return 0;

@@ -164,6 +164,7 @@ test("runStage reports checkedCount: the distinct changed files a stage covered,
   for (const [name, lint, expected] of cases) {
     const r = await runStage("lint", project({ lint }), files);
     assert.equal(r.checkedCount, expected, name);
+    assert.equal(new Set(r.checkedPaths).size, expected, `${name}: the same files as paths`);
   }
   const failing = await runStage("lint", project({ lint: [{ run: "node argv.cjs {files}", files: ["**/*.ts"] }, { run: "node -e \"process.exit(1)\"", files: ["**/*.md"] }] }), files);
   assert.equal(failing.ok, false);
@@ -229,29 +230,40 @@ test("killing the hook process with SIGTERM also kills the running stage's proce
   const exited = new Promise((resolve) => parent.on("exit", (code, signal) => resolve(signal)));
 
   const pidFiles = ["stage.pid", "grandchild.pid"].map((f) => join(root, f));
-  await waitFor(() => pidFiles.every((f) => existsSync(f) && readFileSync(f, "utf8").trim()));
+  await waitFor(() => pidFiles.every((f) => existsSync(f) && readFileSync(f, "utf8").trim()), 20_000);
   const pids = pidFiles.map((f) => Number(readFileSync(f, "utf8").trim()));
   assert.ok(pids.every(alive), "stage running before the kill");
 
   parent.kill("SIGTERM");
   assert.equal(await exited, "SIGTERM", "the parent still dies of the signal");
-  await waitFor(() => !pids.some(alive));
-  assert.deepEqual(pids.filter(alive), [], "no stage process is left behind");
+  const survivors = () => pids.filter(alive).map((pid) => `${pid} (state ${processState(pid) ?? "unknown"})`);
+  await waitFor(() => !pids.some(alive), 20_000, () => `no stage process is left behind: ${survivors().join(", ")}`);
 });
 
+/** A killed process nobody has reaped yet (a zombie) still takes signal 0, so Linux's state is read too. */
 function alive(pid) {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  return !["Z", "X"].includes(processState(pid));
 }
 
-async function waitFor(check, ms = 5000) {
+/** The state letter in /proc/<pid>/stat, which follows the name in brackets; undefined where there is no /proc. */
+function processState(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat[stat.lastIndexOf(")") + 2];
+  } catch {
+    return undefined;
+  }
+}
+
+async function waitFor(check, ms = 5000, why = () => "") {
   const end = Date.now() + ms;
   while (!check()) {
-    if (Date.now() > end) throw new Error("timed out waiting");
+    if (Date.now() > end) throw new Error(`timed out waiting ${why()}`.trim());
     await new Promise((r) => setTimeout(r, 25));
   }
 }

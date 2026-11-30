@@ -32,7 +32,7 @@ After that the user does nothing different. The hooks run on their own. Skills a
 
 The harness wants to say how much of a change it checked and what it caught. It could have said "the harness is 87% effective", and it deliberately doesn't.
 
-- **Why no single effectiveness %.** Any such ratio has a denominator the harness can't see: the problems it missed. Failures that checks caught are in the log; the bugs that got through to CI, a reviewer or a revert are not, and until they are linked back to a session a score would measure only how often the checks ran, then read as if it measured quality. A number that looks like quality and isn't is worse than none, because people tune it. So `stats` reports counts and outcomes, plus one percentage whose meaning is narrow and stated.
+- **Why no single effectiveness %.** Any such ratio has a denominator the harness can't see: the problems it missed. Failures that checks caught are in the log; of the bugs that got through, only those that reach CI, a reviewer or a revert can be found at all, and linking them is correlation ("Tracking escapes"). A score would read as if it measured quality. A number that looks like quality and isn't is worse than none, because people tune it. So `stats` reports counts and outcomes, plus one percentage whose meaning is narrow and stated.
 - **What coverage means.** Verification coverage is the share of the changed files that at least one stage which *ran* looked at, from the session's last gate run (a `gave-up` run, which executes nothing on purpose, is skipped in favour of the stop before it). "Checked", not "correct": a lint pass on a file says the linter had nothing to say. The log doesn't store paths (they can be private and they aren't needed for counts), so "checked by at least one stage" is the largest set any single stage was given, which makes it a lower bound. The denominator is the files the stages can see (not deleted, not `.harness/`), so a file no check could ever look at doesn't drag it down. `n/a` for no files and `0%` with "no checks ran" for all-skipped keep a skipped gate from reading as a clean one, the same rule as `nothing-ran` in `verify`.
 - **How it is recorded.** `lib/metrics.mjs` owns `.harness/state/metrics.jsonl` and its schema, like `lib/config.mjs` owns the config. The question was how policies report without writing files or hook JSON themselves. Two options: policies call `recordMetric`, or a verdict carries an optional `metrics` object that `runHook` records. I took the second: `runHook` stays the only writer (so a policy is still a pure function from input and config to a Verdict), one place adds the event, policy id and session, and one `try` makes recording unable to change a verdict. The Verdict validation is unchanged for the four kinds; `metrics` is plain data that is ignored if it isn't an object. `verify-gate` and `format-on-edit` fill in their details (stages, files given, durations) because only they have them; the guards put a rule id on a deny. Policies that have nothing to report (a tool they don't handle, the silent "no new changes" path) omit `metrics`, so nothing is recorded for them.
 - **Privacy by construction.** An entry is rebuilt from a per-policy whitelist of fields, and strings are limited to short identifiers, so command text, output, file contents, env values and paths can't be recorded even by a policy bug. The guard-bash rules got stable ids for this reason.
@@ -65,7 +65,7 @@ The costs are a second state file format and, with large uncommitted files, hash
 Three things outside code can depend on, each kept small:
 - `runHook(event, input)` for hooks (one entry point, `hooks/run.mjs`).
 - The config file: per stage, a string or `{ run, files, cwd }` (or an array of them), with `{files}`/`{dirs}`, plus `protectedPaths`, `blockedCommands`, `stopGate` and `formatTimeoutSec`. Both entry forms normalize to one internal shape in `lib/config.mjs`, so the object form adds schema but no second code path.
-- The CLI: three subcommands (`init`, `verify`, `stats`) and a handful of flags. The skills test reads the subcommand list from the CLI module, so a skill can't call one that doesn't exist.
+- The CLI: three subcommands (`init`, `verify`, `stats`) and a handful of flags (`stats --escapes` is the only one that uses the network). The skills test reads the subcommand list from the CLI module, so a skill can't call one that doesn't exist.
 
 **Monorepos (0.2.0).** One command per stage can't express "each package's own tests in its own directory". The two ways out were a single generated shell command that loops over the packages, or extending the schema; I extended the schema: an entry may have a `cwd`, and a stage may be an array of entries.
 
@@ -113,6 +113,33 @@ So the command checks each referenced project that has no references of its own,
 
 **Modules.** Parsing lives in `lib/workspaces.mjs` and `lib/tsconfig.mjs`, which get file access as functions from `lib/detect.mjs`. That keeps the "inside the project" rule in one place and `detect.mjs` readable.
 
+## Tracking escapes
+
+`stats --escapes` sets what was reported later beside what was covered. It was designed and built in an unattended run, so these decisions are the user's to reverse.
+
+**What a pass records.** The gate fingerprint hashes mtimes and can't be matched to anything later. Two things could be: the commit `HEAD` pointed to, or the content checked. A commit id fails where it matters: the gate usually passes *before* the commit exists, and this repo's own squash merges (like rebases and amends) replace the ids. So a pass records, per file a passing stage covered, `sha256(path, git blob id)`. Git computes the blob id (`hash-object`), so attributes and line-ending filters match what a commit will hold. Files are hashed before the checks and again after, and only unchanged ones are recorded, so an autofix or a concurrent edit is never claimed as checked. A hash of both, rather than either, keeps paths and blob ids out of the log.
+
+- *Evidence never costs checks.* `hash-object` runs the project's clean filters, which can hang or always fail. Retrying around bad files without a bound of its own could spend the gate's whole budget before the first stage (found in review). Each pass now has a small budget (20 s, and no more than a tenth of what is left), gives up at the first timeout and caps failed runs. A missing record is acceptable; a check that didn't run is not.
+- *Covered files only, not every file in scope.* A file no stage looked at didn't get past a check. It shows as unmatched, which makes a link `partial`.
+- *Passes only.* Blocks, `nothing-ran`, `not-run` and `gave-up` stops let nothing "pass".
+- *A separate log* (`lib/passes.mjs`), not new fields on the metrics entry. The metrics log records every guard check and rotates at 1 MiB, which can be days; a revert arrives later than that. A second file keeps the metrics schema untouched, and old logs read as before.
+
+**What a link means**, and no more: a pass made before the report recorded the same content that the reported change holds. Not that the problem is in that file, that a command could have found it, or that the report is right. So the words are "linked", never "missed", and there is no rate: the numerator is only what was reported and could be matched.
+
+**Never guess.** Everything short of an exact match has its own name.
+
+- Only a commit that names its target counts (`This reverts commit`, `Fixes: <id>`, `fixup!`/`amend!` with one matching subject). The sketch's "a fix-up commit within N days" would need file or line overlap to pick a target, which in an active repository links almost any `fix:` to almost any earlier change. Such commits are counted as naming nothing. With explicit targets there is no N: `--since` (default 30 days) bounds the reports, not their age relative to the target.
+- A file recorded by two sessions is `ambiguous`; all are listed and none chosen.
+- A pass after the report doesn't count. It is the strict reading of "got past", at a known cost: an agent that pushes and stops after CI has already failed shows as `passed-after`.
+- Reviews are classified by structure (a change request, comments on lines), not by reading their text. In this repository reviewers post summary-only comment reviews, so its findings show as unclassified. That is the honest answer; a text heuristic would not be.
+- A review's line comments narrow the match to the commented files, and every one of them stays in the count. A CI failure can't be narrowed, so it takes everything the branch changed up to the failing commit.
+
+**Say when it wasn't all read** (from the PR #22 review, which found four places where missing data read as a clean or a full answer). The commit's own change is a narrower comparison than a branch's, so falling back to it silently can turn `partly` into `linked`. It is used only when there is no base: the commit is on the default branch (by name *and* by what the local branches contain), already in the base, or has no pull request among all of them. No merge base, a cut shallow history, an unread pull request or unread comments leave the event unmatched and the source partial. git is also kept from fetching: reading a missing object in a partial clone would use the network from an `--offline` scan.
+
+**Network and trust.** `lib/github.mjs` is the only code that runs `gh`, only `api --method GET` with an argument array, only from this command (no hook), with bounds on records, calls and time. Responses are rebuilt field by field with shape checks; nothing a person wrote is kept, and `gh`'s error output is never shown, so output and storage can't carry review text, tokens in URLs or terminal escapes. Failures map to fixed reasons and read `not checked`, never zero. Commits are not fetched: that is a second network path that changes the repository, for the few cases where a branch commit is missing locally.
+
+**Where results live.** Nowhere: `--escapes` computes them each time, so nothing goes stale and the pass log is the only new storage. A flag on `stats` rather than a subcommand puts escapes in the same report as coverage, and plain `stats` says they weren't checked.
+
 ## Synthesis decision
 
 I compared two whole shapes (single-model synthesis; no multi-model arena runners were available here):
@@ -141,16 +168,13 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 
 ## Next implementation step
 
-Do the remaining steps in this order (checklists in [the roadmap](../ROADMAP.md)):
-
-1. `escape-tracking` (follow-up 1)
-2. Finish `dogfood-monorepo` (follow-up 2), last, so it covers the final code
+Finish `dogfood-monorepo` (follow-up 2; checklist in [the roadmap](../ROADMAP.md)), so it covers the final code. It should include a `stats --escapes` run on that repository after some gate passes: pass records, links and `gh` results haven't been seen from live sessions.
 
 The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
 
 Follow-ups, from the ROADMAP known gaps (their numbers are kept because the completion log cites them):
 
-1. **Track escapes.** `stats` can say what the checks covered and caught, but not what got past them. Link problems found later (a failing CI run on the PR, a reviewer's finding, a revert or fix-up commit within N days) back to the gate pass that covered the change, so "coverage" can be set against "escapes". The fingerprint the gate records for each pass hashes paths, mtimes, sizes and commands, so it can't be matched to a commit: more has to be recorded at pass time. It also needs a source for the later events (`gh` for CI and reviews, `git log` for reverts) and a place to store them. Until then, don't read coverage as quality.
+1. ~~**Track escapes.**~~ Done: see "Tracking escapes". Still open: no link from live use yet, pull request conversation comments and non-Actions CI aren't read, pass records don't travel between checkouts, and a report that beats the gate pass isn't linked. Don't read coverage as quality, or an empty escape list as safety.
 2. **Finish the dogfood.** On a real monorepo (OnLah), the gate, format-on-edit, `harness:test-writer`, `harness:reviewer` and the `review`, `verify`, `stats`, `plan` and `handoff` skills have run (see the ROADMAP's `dogfood-monorepo` entry). Still to try: `/harness:ship`, `harness-init` as a skill, and an interactive session. Open from it: file filters that miss non-source files tests read, and test commands that may fail where dependencies aren't installed (untried).
 3. ~~**Scope the Stop gate to the session's own changes.**~~ Done: see "Scoping the gate to the session". Still open: commits that left the checked-out tree aren't checked, a fallback session misses mid-session commits, and a large change set that fits in one command can still time a stage out on every turn.
 4. ~~**Close the cheapest guard gaps**~~ Done: scripts piped or here-stringed into a shell are checked, `allowPaths` exempts exact paths such as `.env.example`, and `**/.git/**` is protected.

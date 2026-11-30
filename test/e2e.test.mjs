@@ -255,6 +255,39 @@ test("e2e through runHook: the gate follows one session's changes into its commi
   }
 });
 
+test("e2e: a pass is matched to the squash-merged commit's later revert", async () => {
+  const { root, log } = fixture();
+  const hook = async (event, input = {}) => (await runHook(event, { cwd: root, session_id: "escaping", ...input }, { log: () => {} })).output;
+  const previous = process.env.STUB_LOG;
+  process.env.STUB_LOG = log;
+  try {
+    git(root, "branch", "-M", "main");
+    git(root, "checkout", "-q", "-b", "feat");
+    await hook("SessionStart", { source: "startup" });
+    writeFile(root, "src/a.js", "export const a = 'subtly wrong';\n");
+    writeFile(root, "docs/notes.md", "no stage reads this\n");
+    // The gate passes before the commit exists.
+    assert.match((await hook("Stop")).systemMessage, /^harness: lint ✓ \(1 file\) test ✓ \(1 file\)/);
+  } finally {
+    if (previous === undefined) delete process.env.STUB_LOG;
+    else process.env.STUB_LOG = previous;
+  }
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "feat: a");
+  git(root, "checkout", "-q", "main");
+  git(root, "merge", "-q", "--squash", "feat");
+  git(root, "commit", "-q", "-m", "feat: a (#1)");
+  git(root, "revert", "--no-edit", "HEAD");
+
+  const stored = readFileSync(join(root, ".harness/state/passes.jsonl"), "utf8");
+  for (const leak of ["a.js", "notes.md", "subtly", root]) assert.ok(!stored.includes(leak), `no "${leak}" in the pass records`);
+  const cli = spawnSync(process.execPath, [join(PLUGIN_ROOT, "bin", "harness.mjs"), "stats", "--escapes", "--offline"], { cwd: root, encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^escapes {17}1 linked \(revert 1\) · CI failures not checked · review findings not checked$/m);
+  // Only the file a passing stage covered counts: docs/notes.md was never checked.
+  assert.match(cli.stdout, /^ {2}partly {6}revert [0-9a-f]{7} of [0-9a-f]{7} · .* · 1\/2 files · session escaping \(.*, lint, test\)$/m);
+});
+
 test("e2e: with an unwritable metrics log every hook behaves exactly as before", () => {
   const run = (broken) => {
     const ctx = fixture();

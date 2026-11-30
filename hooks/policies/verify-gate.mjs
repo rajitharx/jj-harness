@@ -11,6 +11,10 @@
 // why it allowed the stop with checks unfinished. The agent's last message is
 // written before Stop fires, so only the user can be told.
 //
+// A pass is also recorded for escape tracking (lib/passes.mjs): hashes of the
+// checked files' paths and git blob ids, so a later revert or CI failure can be
+// matched to it. Recording it can't change the verdict.
+//
 // This module is the only reader and writer of <root>/.harness/state/verify-gate.json:
 //   { fingerprint: string | null, attempts: { [sessionId]: number }, told?: sessionId[] }
 // (`told`: sessions already shown that only earlier work is uncommitted.)
@@ -25,6 +29,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { contentKeys, recordPass } from "../../lib/passes.mjs";
 import { sessionScope } from "../../lib/session-scope.mjs";
 import { STATE_DIR, ensureStateDir } from "../../lib/state.mjs";
 import { CHECK_STAGES, describeRun, runStage, stageFiles, tail } from "../../lib/verify.mjs";
@@ -108,6 +113,11 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
   const done = [];
   /** @type {string[]}  Why each check that couldn't be done wasn't. */
   const notRun = [];
+  // For the pass record: what the files held before any check read them, and
+  // which of them a passing stage covered.
+  const before = contentKeys(config.root, files, { log, deadline });
+  const checked = new Set();
+  const passed = [];
   for (const stage of stages) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return tell(deadlinePassed(stage, done, log, metrics("deadline")));
@@ -118,6 +128,10 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
     stageLog.add(stage, result, Date.now() - started);
     if (result.ok) {
       done.push([stage, result.skipped ? "skipped" : "passed", result.fileCount]);
+      if (!result.skipped) {
+        passed.push(stage);
+        for (const path of result.checkedPaths ?? []) checked.add(path);
+      }
       continue;
     }
     if (result.timedOut && Date.now() >= deadline) return tell(deadlinePassed(stage, done, log, metrics("deadline")));
@@ -161,7 +175,8 @@ export async function verifyGate(input, config, { log = logStderr, deadlineMs = 
   }
   delete state.attempts[session];
   writeState(config.root, state, log);
-  const ran = done.some(([, outcome]) => outcome === "passed");
+  const ran = passed.length > 0;
+  if (ran) recordPass(config.root, { session: input.session_id, before, checked: [...checked], stages: passed }, { log, deadline });
   return { ...tell(passNotice(done)), metrics: metrics(ran ? "pass" : "nothing-ran", state.fingerprint ?? startFingerprint) };
 }
 

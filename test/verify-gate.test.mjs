@@ -8,6 +8,7 @@ import { verifyGate } from "../hooks/policies/verify-gate.mjs";
 import { saveSnapshot } from "../lib/session-scope.mjs";
 import { runHook } from "../lib/harness.mjs";
 import { readMetrics } from "../lib/metrics.mjs";
+import { contentKeys, readPasses } from "../lib/passes.mjs";
 import { buildReport, renderReport } from "../lib/stats.mjs";
 import { bare, git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
@@ -958,4 +959,84 @@ test("stats: a stage that did not run is not a failure caught, and is shown as n
   writeFile(root, "fixed", "");
   assert.equal((await runHook("Stop", { ...input, stop_hook_active: true }, quiet)).output.decision, undefined);
   assert.deepEqual(buildReport(readMetrics(root), { scope: "last" }).sessions[0].caught, { total: 1, byStage: { test: 1 } });
+});
+
+// ---------------------------------------------------------------- pass records
+
+const passFiles = (root) => readPasses(root).map((r) => ({ session: r.session, stages: r.stages, files: r.files }));
+const keys = (root, ...paths) => [...contentKeys(root, paths).values()];
+
+test("pass records: a pass records the files its passing stages covered, with those stages", async () => {
+  const root = repo({ lint: { run: "true {files}", files: ["**/*.ts"] }, typecheck: { run: PASS, files: ["**/*.go"] }, test: { run: "true {files}", files: ["**/*.ts"] } });
+  touch(root);
+  touch(root, "README.md");
+  const { metrics } = await stop(root);
+  assert.equal(metrics.outcome, "pass");
+  // README.md matched no stage's filter, and typecheck was skipped.
+  assert.deepEqual(passFiles(root), [{ session: "s1", stages: ["lint", "test"], files: keys(root, "src/a.ts") }]);
+  await stop(root);
+  assert.equal(passFiles(root).length, 1, "nothing new, nothing recorded");
+});
+
+test("pass records: only a pass is recorded", async () => {
+  const cases = [
+    { name: "a block, even after a stage passed", verify: { lint: PASS, test: FAIL }, outcome: "block" },
+    { name: "every stage skipped", verify: { test: { run: PASS, files: ["**/*.go"] } }, outcome: "nothing-ran" },
+    { name: "a check that couldn't run", verify: { lint: PASS, test: { run: "true", cwd: "src/missing" } }, outcome: "not-run", change: "src/missing/x.ts" },
+  ];
+  for (const { name, verify, outcome, change } of cases) {
+    const root = repo(verify);
+    touch(root);
+    if (change) {
+      // A directory that can't be a working directory: the command can't start.
+      writeFile(root, change, "x\n");
+      chmodSync(join(root, "src/missing"), 0o600);
+    }
+    const { metrics } = await stop(root);
+    if (change) chmodSync(join(root, "src/missing"), 0o700);
+    assert.equal(metrics.outcome, outcome, name);
+    assert.deepEqual(passFiles(root), [], name);
+  }
+});
+
+test("pass records: a file a check rewrote isn't claimed", async () => {
+  const root = repo({ lint: `printf 'fixed\\n' > src/a.ts`, test: PASS });
+  touch(root);
+  touch(root, "src/b.ts");
+  assert.equal((await stop(root)).metrics.outcome, "pass");
+  assert.deepEqual(passFiles(root)[0].files, keys(root, "src/b.ts"));
+});
+
+test("pass records: an unwritable record leaves the verdict as it was", async () => {
+  const root = repo({ test: PASS });
+  touch(root);
+  mkdirSync(join(root, ".harness/state/passes.jsonl"), { recursive: true });
+  const { verdict, logs } = await stop(root);
+  assert.deepEqual(verdict, { kind: "notice", text: "harness: test ✓" });
+  assert.ok(logs.some((l) => /^passes: could not record/.test(l)), logs.join("\n"));
+});
+
+test("hashing for the pass record never takes the checks' time", async () => {
+  const cases = [
+    { name: "a failing stage still blocks", command: FAIL, kind: "block" },
+    { name: "a passing stage still passes, with nothing recorded", command: PASS, kind: "notice" },
+  ];
+  for (const { name, command, kind } of cases) {
+    const root = repo({ test: command });
+    writeFile(root, ".gitattributes", "*.gen filter=hang\n");
+    git(root, "add", ".gitattributes");
+    git(root, "commit", "-q", "-m", "attributes");
+    // Untracked files: git status lists them without running the filter, hashing runs it.
+    git(root, "config", "filter.hang.clean", "sleep 30");
+    for (let i = 0; i < 60; i++) writeFile(root, `gen/f${i}.gen`, `${i}\n`);
+    const started = Date.now();
+    // A 30 s gate budget: hashing may use a tenth of it.
+    const { verdict, logs } = await stop(root, { deadlineMs: 30_000 });
+    assert.equal(verdict.kind, kind, `${name}: ${JSON.stringify(verdict)}`);
+    assert.ok(Date.now() - started < 15_000, `${name}: ${Date.now() - started} ms`);
+    assert.ok(logs.some((l) => /^passes: 60 changed file\(s\) not hashed/.test(l)), logs.join("\n"));
+    assert.deepEqual(passFiles(root), [], name);
+    if (kind === "block") assert.match(verdict.reason, /the test stage failed/);
+    else assert.equal(verdict.text, "harness: test ✓");
+  }
 });
