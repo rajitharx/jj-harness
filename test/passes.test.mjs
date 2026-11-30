@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_BYTES, contentKey, contentKeys, readPasses, recordPass } from "../lib/passes.mjs";
+import { MAX_FAILED_HASH_RUNS, blobIds } from "../lib/git.mjs";
+import { HASH_BUDGET_MS, MAX_BYTES, contentKey, contentKeys, readPasses, recordPass } from "../lib/passes.mjs";
 import { git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
 const FILE = (root) => join(root, ".harness", "state", "passes.jsonl");
@@ -138,7 +140,7 @@ test("a file git can't read costs only itself, and is logged", { skip: process.g
   const logs = [];
   const keys = contentKeys(root, paths, { log: (m) => logs.push(m) });
   assert.deepEqual(paths.filter((p) => !keys.has(p)), ["s/f7.ts"]);
-  assert.deepEqual(logs, ["passes: 1 changed file(s) couldn't be hashed, so they can't be matched later"]);
+  assert.deepEqual(logs, ["passes: 1 changed file(s) not hashed, so they can't be matched later"]);
 });
 
 test("nothing is hashed past the deadline", () => {
@@ -150,7 +152,7 @@ test("nothing is hashed past the deadline", () => {
   assert.equal(contentKeys(root, ["src/a.ts", "src/b.ts"], { log, deadline: past }).size, 0);
   assert.equal(recordPass(root, { session: "s1", before, checked: ["src/a.ts"], stages: ["test"] }, { log, deadline: past }), false);
   assert.deepEqual(readPasses(root), []);
-  assert.match(logs[0], /^passes: 2 changed file\(s\) couldn't be hashed/);
+  assert.match(logs[0], /^passes: 2 changed file\(s\) not hashed \(out of time\)/);
   assert.equal(contentKeys(root, ["src/a.ts"], { log, deadline: Date.now() + 60_000 }).size, 1);
 });
 
@@ -161,4 +163,56 @@ test("readPasses reports each line it skips", () => {
   let skipped = 0;
   assert.equal(readPasses(root, { onSkip: () => skipped++ }).length, 1);
   assert.equal(skipped, 2);
+});
+
+/** A repository whose clean filter logs each time it runs, then does `then`. */
+function filtered(then, files = 40) {
+  const root = repo();
+  const runs = join(mkdtempSync(join(tmpdir(), "harness-filter-")), "runs");
+  writeFileSync(runs, "");
+  writeFile(root, ".gitattributes", "*.gen filter=odd\n");
+  git(root, "config", "filter.odd.clean", `echo x >> '${runs}'; ${then}`);
+  git(root, "config", "filter.odd.required", "true");
+  const paths = Array.from({ length: files }, (_, i) => `gen/f${i}.gen`);
+  for (const p of paths) writeFile(root, p, `${p}\n`);
+  return { root, paths, runs: () => readFileSync(runs, "utf8").split("\n").filter(Boolean).length };
+}
+
+test("a filter that hangs ends the pass at its first timeout, without halving", () => {
+  const f = filtered("sleep 20");
+  const result = blobIds(f.root, f.paths, { runMs: 1000, deadline: Date.now() + 60_000 });
+  assert.deepEqual([result.ids.size, result.unhashed, result.stopped], [0, 40, "a git run timed out"]);
+  assert.equal(f.runs(), 1);
+});
+
+test("a filter that always fails ends the pass after a capped number of runs", () => {
+  const f = filtered("exit 1", 500);
+  const logs = [];
+  assert.equal(contentKeys(f.root, f.paths, { log: (m) => logs.push(m) }).size, 0);
+  assert.ok(f.runs() <= MAX_FAILED_HASH_RUNS, `${f.runs()} runs`);
+  assert.deepEqual(logs, ["passes: 500 changed file(s) not hashed (too many git runs failed), so they can't be matched later"]);
+});
+
+test("one hashing pass takes a small share of the time left, whatever the filter does", () => {
+  const f = filtered("sleep 20");
+  const started = Date.now();
+  assert.equal(contentKeys(f.root, f.paths, { ...quiet, deadline: started + 15_000 }).size, 0);
+  // A tenth of 15 s, with room for a slow machine.
+  assert.ok(Date.now() - started < 8000, `${Date.now() - started} ms`);
+  assert.ok(HASH_BUDGET_MS <= 30_000);
+});
+
+test("what was hashed before giving up is kept", () => {
+  const root = repo();
+  writeFile(root, ".gitattributes", "*.gen filter=odd\n");
+  git(root, "config", "filter.odd.clean", "exit 1");
+  git(root, "config", "filter.odd.required", "true");
+  // Long names, so the files after the first batch of these are in later ones.
+  const plain = Array.from({ length: 400 }, (_, i) => `ok/${"n".repeat(200)}-${i}.ts`);
+  const bad = Array.from({ length: 100 }, (_, i) => `bad/f${i}.gen`);
+  for (const p of [...plain, ...bad]) writeFile(root, p, `${p}\n`);
+  const result = blobIds(root, [...plain, ...bad]);
+  assert.equal(result.stopped, "too many git runs failed");
+  assert.ok(result.ids.size >= 280, `${result.ids.size} kept`);
+  assert.equal(result.ids.size + result.unhashed, 500);
 });

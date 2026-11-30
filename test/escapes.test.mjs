@@ -627,6 +627,34 @@ test("records GitHub returns in another shape make the source partly checked", (
   assert.deepEqual(pending.sources.reviews, { state: "checked" });
 });
 
+test("a comparison with one commit's own change says so", () => {
+  const f = pullFixture();
+  const cases = [
+    { name: "a branch's change", pulls: [pull(7, { head: f.tip, base: f.base })], target: f.tip, only: undefined },
+    { name: "no pull request has it: the commit alone", pulls: [pull(7, { head: f.base, base: f.base })], target: f.squash, only: true, reviewed: false },
+    { name: "already part of the base", pulls: [pull(7, { head: f.squash, base: f.squash })], target: f.squash, only: true },
+  ];
+  for (const { name, pulls, target, only, reviewed = true } of cases) {
+    const reviews = reviewed ? [review(1, "CHANGES_REQUESTED", target)] : [];
+    const result = online(f.root, [pullsRoute(pulls), runsRoute([run(target)]), reviewsRoute(7, reviews), commentsRoute(7, [])]);
+    assert.equal(result.events.length, reviewed ? 2 : 1, name);
+    for (const e of result.events) assert.equal(e.commitOnly, only, `${name}: ${e.source}`);
+    const text = renderReport(withEscapes(buildReport([], { scope: "last" }), result));
+    assert.equal(/ · commit only$/m.test(text), only === true, `${name}\n${text}`);
+  }
+  // A line comment narrowed from a commit's own change says so too.
+  const narrowed = online(f.root, [
+    pullsRoute([pull(7, { head: f.squash, base: f.squash })]),
+    runsRoute([]),
+    reviewsRoute(7, [review(1, "COMMENTED", f.squash)]),
+    commentsRoute(7, [comment(1, "src/a.ts", f.squash)]),
+  ]);
+  assert.deepEqual([narrowed.events[0].status, narrowed.events[0].commitOnly], ["linked", true]);
+  // A revert is its target's own change by definition, so it isn't marked.
+  at(f.root, day(20), "revert", "--no-edit", f.squash);
+  assert.equal(scan(f.root).events[0].commitOnly, undefined);
+});
+
 test("reviews: change requests and line comments are findings; other reviews are only counted", () => {
   const f = pullFixture();
   const cases = [

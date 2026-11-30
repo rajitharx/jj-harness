@@ -933,7 +933,7 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - A command without a file filter counts every file in scope as checked, as coverage does.
 - Commits are never fetched; only `HEAD`'s newest 2,000 are scanned for reverts. A shallow clone's boundary commit can't be a target.
 - In a busy repository reviews read `partly checked` past 30 pull requests, and CI past 100 failed runs or when a failure's pull request isn't among those read; there is no flag to raise the limits. GitHub Enterprise wasn't tried.
-- The gate now runs `git hash-object` twice on each run with changes; its cost on a very large change set wasn't measured.
+- The gate now runs `git hash-object` twice on each run with changes. Measured with a no-op stage and no clean filter: 2,000 small files, 0.23 s for the whole stop; 100 files of 5 MB, 2.4 s; 200 files of 15 MB, 14 s. Each pass is capped (review round 2), so slow or failing clean filters leave the record partial or empty.
 
 **Review round 1** (PR #22, four blocking, all missing data read as a full answer)
 - **Shallow clone (blocking).** A cut inside the window makes the git source partial; it read `checked`, `none found`.
@@ -946,3 +946,9 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - Verified: `npm test` 992/992 (976 at the first push). The reviewer's scripts: the shallow cases read partial, the truncated list (`pull-not-read`) and the partial clone (object still absent after the scan) are fixed. Live against this repository, read-only: all sources `checked`, four failing commits (the three earlier and this PR's first push) with their pull requests.
 - Mutation checks: undoing the shallow, merge-base, cut-merge-base and unread-pull-request fixes each fails a test, as does dropping the empty `GIT_ALLOW_PROTOCOL`. Dropping only `GIT_NO_LAZY_FETCH` isn't detected while the other still blocks every transport; the two overlap on purpose.
 - CI on `153c74f`: the four Ubuntu jobs failed, 991/992. The new partial-clone test committed in a clone without setting an identity, which a runner doesn't have. Fixed in the test; reproduced locally first with the global and system git config switched off, where the whole suite now passes.
+
+**Review round 2** (PR #22, one blocking, introduced by round 1)
+- **Hashing starved the checks (blocking).** Round 1's batch halving had only the gate deadline as its bound and also halved after a timeout, so a hanging clean filter could use the whole budget before any stage ran, and the stop was then allowed unchecked. Each hashing pass now gets at most 20 s and a tenth of the time left, ends at the first git run that times out, and ends after 30 failed runs; what is left isn't recorded, and the count and reason are logged.
+- CI failures and reviews compared with one commit's own change are marked `commit only` (`commitOnly` in `--json`).
+- Recorded as known gaps, not changed: with a pull request open from the default branch, a failure on its tip is compared with everything since that base (read from the code, not reproduced); a review of one file at two commits with one version recorded reads `no pass recorded this content`.
+- Verified: `npm test` 998/998. New tests: a hanging clean filter with a failing stage still blocks (and with a passing one still passes, recording nothing); a timeout isn't halved; failed runs are capped; one pass takes a small share of the time left; what was hashed before giving up is kept. Undoing the bounds, together or one at a time, fails a test. The reviewer's `starve.mjs` cases now block in 6 s (16 files, 60 s gate budget) and 10 s (60 hanging files; 600 files at 50 ms each), as at `14d2040` or sooner, and `failfast.mjs` takes 0.3 s.

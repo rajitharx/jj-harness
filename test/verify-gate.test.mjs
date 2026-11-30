@@ -1015,3 +1015,28 @@ test("pass records: an unwritable record leaves the verdict as it was", async ()
   assert.deepEqual(verdict, { kind: "notice", text: "harness: test ✓" });
   assert.ok(logs.some((l) => /^passes: could not record/.test(l)), logs.join("\n"));
 });
+
+test("hashing for the pass record never takes the checks' time", async () => {
+  const cases = [
+    { name: "a failing stage still blocks", command: FAIL, kind: "block" },
+    { name: "a passing stage still passes, with nothing recorded", command: PASS, kind: "notice" },
+  ];
+  for (const { name, command, kind } of cases) {
+    const root = repo({ test: command });
+    writeFile(root, ".gitattributes", "*.gen filter=hang\n");
+    git(root, "add", ".gitattributes");
+    git(root, "commit", "-q", "-m", "attributes");
+    // Untracked files: git status lists them without running the filter, hashing runs it.
+    git(root, "config", "filter.hang.clean", "sleep 30");
+    for (let i = 0; i < 60; i++) writeFile(root, `gen/f${i}.gen`, `${i}\n`);
+    const started = Date.now();
+    // A 30 s gate budget: hashing may use a tenth of it.
+    const { verdict, logs } = await stop(root, { deadlineMs: 30_000 });
+    assert.equal(verdict.kind, kind, `${name}: ${JSON.stringify(verdict)}`);
+    assert.ok(Date.now() - started < 15_000, `${name}: ${Date.now() - started} ms`);
+    assert.ok(logs.some((l) => /^passes: 60 changed file\(s\) not hashed/.test(l)), logs.join("\n"));
+    assert.deepEqual(passFiles(root), [], name);
+    if (kind === "block") assert.match(verdict.reason, /the test stage failed/);
+    else assert.equal(verdict.text, "harness: test ✓");
+  }
+});
