@@ -39,13 +39,20 @@ Then, once per project:
 /harness:harness-init
 ```
 
-`harness-init` detects the stacks (Node with npm/pnpm/yarn/bun, Python with uv/poetry/pip, Go, Rust, .NET) and proposes verify commands that check only the changed files. It looks at the root, at its subdirectories, and one level deeper in `apps/`, `packages/` and `services/`, so a monorepo with no root manifest works: each package gets its own commands, run in its own directory. It lists the packages it found, asks which ones the Stop gate should check, tries each command once, asks about anything it can't decide (Rust has no related-test mode, `dotnet test` runs the whole suite, and .NET test projects that reference Testcontainers need Docker, for example), and then writes:
+`harness-init` detects the stacks (Node with npm/pnpm/yarn/bun, Python with uv/poetry/pip, Go, Rust, .NET) and proposes verify commands that check only the changed files. It looks at the root, at its subdirectories, one level deeper in `apps/`, `packages/` and `services/`, and at the directories your [workspace files](#monorepos-and-typescript) list, so a monorepo with no root manifest works: each package gets its own commands, run in its own directory. It lists the packages it found, asks which ones the Stop gate should check, tries each command once, asks about anything it can't decide (Rust has no related-test mode, `dotnet test` runs the whole suite, and .NET test projects that reference Testcontainers need Docker, for example), and then writes:
 
 - `.harness/config.json`, the only file the harness reads per project. An existing one is kept unless you agree to replace it.
 - `CLAUDE.md` and `AGENTS.md`. If they exist, only the block between `<!-- harness:start -->` and `<!-- harness:end -->` is inserted or updated.
 - `.harness/progress.md`, for the `handoff` skill's notes.
 
 Commit those four files. Without a config the guards still run with their defaults, the Stop gate has nothing to run, and the session context suggests `/harness:harness-init`.
+
+### Monorepos and TypeScript
+
+- **Workspace files.** `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` (minus `exclude`) and `go.work` at the root add the directories they list, up to 8 levels deep, to the ones found by layout. Detection reads only the part of each format that lists packages, with `*`, `?`, `**` and `!` exclusions. YAML aliases or multi-line values, braces, character classes, `..` and the like get a note instead of a guess. Symlinked, hidden and `node_modules` directories aren't entered, and wildcards also skip build output such as `dist`.
+- **Packages the root covers.** A package of the root's own stack whose stages the root also proposes is left out, since the root's commands already see its files. `--packages` adds it back.
+- **Root dependencies.** A package without a lockfile of its own, and without its own linter, formatter or test runner, can use the root's eslint, Biome, Prettier, Vitest or Jest (not when a script of that stage's name shows it uses something else). Its entry is proposed only when the root's is not, for example `--packages apps/web` without `.`.
+- **Solution-style `tsconfig.json`** (`files: []` plus `references`). `tsc --noEmit` on it checks nothing, and `tsc -b` writes build output, even with `--noEmit`. So the typecheck runs `tsc --noEmit --composite false --incremental false -p <config>` for each referenced project that stands alone (plus `--declaration true` for a `composite` one), which writes nothing; this was checked with TypeScript 5.6 and 5.9. A project that references other projects needs their built output, so it is left out and a note names it.
 
 ## Config reference
 
@@ -99,7 +106,7 @@ A monorepo's config, as `harness-init` writes it for a Vite app plus a .NET back
 ```json
 {
   "verify": {
-    "typecheck": { "run": "npx --no -- tsc --noEmit", "files": ["**/*.ts", "**/*.tsx", "**/tsconfig*.json"], "cwd": "apps/web" },
+    "typecheck": { "run": "npx --no -- tsc --noEmit --composite false --incremental false -p tsconfig.app.json", "files": ["**/*.ts", "**/*.tsx", "**/tsconfig*.json"], "cwd": "apps/web" },
     "test": [
       { "run": "npx --no -- vitest related --run --passWithNoTests {files}", "files": ["**/*.ts", "**/*.tsx"], "cwd": "apps/web" },
       { "run": "dotnet test", "files": ["**/*.cs", "**/*.csproj"], "cwd": "apps/backend" }
@@ -248,7 +255,8 @@ The full lists are the "Known gaps" of each step in [`docs/ROADMAP.md`](docs/ROA
 - A command that hangs inside a file list split over several runs doesn't block: the gate allows the stop, says the stage did not run and records no pass.
 - A large change set (after a pull or a branch switch) can make a stage run past `stopGate.timeoutSec`. If its file list fits in one command, that is an ordinary timeout: it blocks, up to `maxAttempts` on each turn that stops, for the rest of the session. A new session, or a longer limit, ends it.
 - Related-test quality depends on the tool (see above). Rust has no related-test mode, so `harness-init` proposes no test command for it.
-- `harness-init` finds monorepo packages only in the root's subdirectories and in children of `apps/`, `packages/` and `services/`, not from workspace globs such as `pnpm-workspace.yaml`. Within one directory only the first stack with commands is proposed.
+- `harness-init` reads workspace files at the project root only, and only the parts [listed above](#monorepos-and-typescript). Within one directory only the first stack with commands is proposed.
+- A TypeScript project that references other projects gets no typecheck under a solution-style root, since checking it means building them. Elsewhere an existing `tsc --noEmit` proposal is kept: with `composite` or `incremental` it writes a `.tsbuildinfo` file (a note gives the flags that stop it), and with references to unbuilt projects it fails.
 - `.env.example` is protected by the defaults (it matches `.env.*`). To let the agent edit it, list it in `allowPaths`.
 - Agent and skill behaviour can only be checked by use; the tests cover their structure. The reviewer's read-only rule is enforced by its tool list plus instructions (Bash can still write).
 - Quoting is POSIX-shell. Windows is untested.

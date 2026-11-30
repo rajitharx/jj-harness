@@ -4,7 +4,16 @@ All notable changes to this project are documented here. The format is based on 
 
 ## [Unreleased]
 
+### Added
+
+- **`harness-init` finds packages from workspace files.** The directories listed by `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace] members` (minus `exclude`) and `go.work` at the root are packages too, at any depth up to 8, beside the ones found by layout. Only the part of each format that lists packages is parsed; anything else (YAML aliases, braces in a pattern, paths with `..`) gets a note. Symlinked directories aren't followed.
+- **Packages inherit the root's tool dependencies.** A package with no lockfile and no linter, formatter or test runner of its own is given the root's eslint, Biome, Prettier, Vitest or Jest, unless a script of that stage's name shows it uses something else. When the root's command for the stage is proposed too, the package's is left out, so nothing runs twice; with `--packages` without the root, the package gets it.
+- **Typecheck for a solution-style `tsconfig.json`** (`files: []` plus `references`): each referenced project that stands alone is checked with `tsc --noEmit --composite false --incremental false -p <config>`, which writes nothing (checked with TypeScript 5.6 and 5.9). Projects that reference other projects can't be checked without building them; a note names them. Before, the proposal was `tsc --noEmit`, which checks nothing there and passes whatever the code says. **Re-run `harness-init` and replace the typecheck command if your config has that.**
+
 ### Changed
+
+- Under a solution-style root, and in packages only a workspace file lists, a typecheck that would write a `.tsbuildinfo` (`composite` or `incremental`) gets the flags that stop it, and a package that references other projects gets none. Elsewhere the command is unchanged, and a note says what it writes.
+- Detection no longer reads a manifest that links outside the project.
 
 - **The Stop gate checks what the session changed.** SessionStart saves a per-session snapshot (`HEAD` and a content hash of each uncommitted file) under `.harness/state/sessions/`. The gate now checks files committed mid-session as well as new uncommitted changes, and leaves out uncommitted work from before the session until its content changes; its notices say how many files it left out. After `/clear`, the previous session's uncommitted work is earlier work. Pulls, merges, rebases, resets and branch switches bring the files they change into scope. Without a usable snapshot (an older, forked or unreadable session, or no git) the gate behaves as before. `harness verify` picks files as before.
 - `stats` shows how many uncommitted files the last gate run left out (`coverage.excluded` in `--json`), and coverage counts only the session's files.
@@ -13,7 +22,7 @@ All notable changes to this project are documented here. The format is based on 
 ### Fixed
 
 - **A long file list no longer breaks a stage.** A `{files}` or `{dirs}` command (and `format`) is kept under 100,000 bytes and run in batches when needed, in the Stop gate and `harness verify`. Before, the command couldn't be started and the gate blocked on it.
-- **A check that can't be done no longer blocks.** When a stage's command can't be started, or a batched list runs out of time, the gate allows the stop, says which stage did not run and records no pass (`not-run` in `stats`, which doesn't count it as a failure caught). So a command that hangs inside a split list is allowed, not blocked; a timeout of a command that wasn't split still blocks.
+- **A check that can't be done no longer blocks.** When a stage's command can't be started, or a batched list runs out of time, the gate allows the stop, says which stage did not run and records no pass (`not-run` in `stats`, which doesn't count it as a failure caught). So a command that hangs inside a split list is allowed, not blocked. A timeout of a command that wasn't split still blocks, unless split commands before it in the same stage had used over half of its time limit; then it counts as not run too.
 - `guard-bash` checks a script fed to a shell when the shell is given `-` (`echo '…' | bash -`) or `/dev/stdin`, has a redirect (`| sh 2>&1`, `| bash>log`, `| 2>/dev/null bash`, `bash 2>&1 <<< '…'`), takes `--rcfile`/`--init-file`, or is followed by a comment.
 - The force-push and delete rules no longer read a redirection as the remote or branch: `git push -f origin 2>&1` and `git push -f origin>log` on `main` are blocked.
 - `guard-bash` reads a literal `\n` in `printf` or `echo` text fed to a shell as a new line (`echo` without `-e` too, since zsh and some `sh` expand it), and follows a `printf` format reused over its arguments.

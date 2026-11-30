@@ -17,7 +17,7 @@ Replace `<skill base dir>` with that absolute path. Run it from the project root
 
 ## Steps
 
-1. **Propose.** Run `init` (dry run). It prints JSON with `stacks`, `packages`, the proposed `config`, `notes` and `changes` (what `--write` would create, update or keep). It looks at the root, its subdirectories, and `apps/*`, `packages/*` and `services/*`. Report to the user:
+1. **Propose.** Run `init` (dry run). It prints JSON with `stacks`, `packages`, the proposed `config`, `notes` and `changes` (what `--write` would create, update or keep). It looks at the root, its subdirectories, `apps/*`, `packages/*`, `services/*`, and the directories listed by `pnpm-workspace.yaml`, `package.json` `workspaces`, Cargo `[workspace]` or `go.work` at the root. Report to the user:
    - **the detected packages**: each `packages[].path` with its stacks (`.` is the root). A repo with one stack has one package, `.`;
    - each verify command with its `files` filter. In a monorepo a stage can hold several commands, one per package, each with a `cwd`: it runs in that directory, sees only that package's changed files (`{files}`, `{dirs}` and the `files` globs are relative to it), and is skipped when nothing under it changed;
    - the planned changes.
@@ -38,6 +38,10 @@ Replace `<skill base dir>` with that absolute path. Run it from the project root
    - pytest without pytest-testmon, or `node --test`: only changed test files run. Offer pytest-testmon for Python.
    - "Tests also run with …": the proposed command misses a second runner's tests and may still pass. Find which tests each runner covers, and offer the note's command as another entry in the test stage.
    - several stacks in one directory (not in different packages): only the first stack's commands are proposed. Ask which stack the gate should check.
+   - a workspace file or pattern that isn't followed, or a listed directory that isn't there: compare the file with `packages`; add what is missing to `.harness/config.json` by hand (an entry with a `cwd`).
+   - "solution-style" typecheck: the command checks each referenced project that stands alone and writes nothing. Don't replace it with `tsc -b` (it writes build output into the tree) or plain `tsc --noEmit` (it checks nothing there). For projects named as not type-checked, say they are unchecked and ask the user for a command if they want them covered.
+   - "sets `composite`" or "sets `incremental`": the kept command writes a `.tsbuildinfo` file; offer the note's command.
+   - "from the root's package.json dependencies": the tool is installed at the root. If it isn't found from the package directory in step 2, propose installing it in the package, or include the root (`.`) so its command covers the files.
    - "Left out …" notes: a package of the same stack as the root (a nested `e2e/` or `fuzz/` project, the projects of a root solution) isn't proposed, because the root's commands already see its files. Mention it; if the user wants it checked on its own, re-run with `--packages .,<path>`.
 
 4. **Write.** Run `init --write`. It:
