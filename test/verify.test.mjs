@@ -351,6 +351,22 @@ test("runStage: running out of time is 'not run' only for a list split over seve
   assert.deepEqual([single.timedOut, single.notRun], [true, undefined]);
 });
 
+test("runStage: with several entries, the one that timed out decides between a failure and 'not run'", async () => {
+  const hang = `node -e "setTimeout(() => {}, 20000)"`;
+  const slow = `node -e "setTimeout(() => {}, 400)" -- {files}`;
+  const cases = [
+    { name: "a hang after a split entry that was quick", entries: ["true {files}", hang], limit: 4000, notRun: false },
+    { name: "a hang before the split entry", entries: [hang, "true {files}"], limit: 1000, notRun: false },
+    { name: "a split entry that hangs after a whole-project one", entries: ["true", `${hang} -- {files}`], limit: 1000, notRun: true },
+    { name: "split entries that used most of the limit", entries: [slow, hang], limit: 1400, notRun: true },
+  ];
+  for (const { name, entries, limit, notRun } of cases) {
+    // One byte per command: every list of two files is split.
+    const r = await runStage("test", project({ test: entries }), ["a", "b"], { timeoutMs: limit, maxCommandBytes: 1 });
+    assert.deepEqual([r.ok, r.timedOut, r.notRun !== undefined], [false, true, notRun], name);
+  }
+});
+
 test("runStage: the batches share the stage's one time limit", async () => {
   const config = project({ test: `node -e "setTimeout(() => {}, 150)" -- {files}` });
   const started = Date.now();

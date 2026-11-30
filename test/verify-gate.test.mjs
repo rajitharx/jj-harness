@@ -7,6 +7,8 @@ import { loadConfig } from "../lib/config.mjs";
 import { verifyGate } from "../hooks/policies/verify-gate.mjs";
 import { saveSnapshot } from "../lib/session-scope.mjs";
 import { runHook } from "../lib/harness.mjs";
+import { readMetrics } from "../lib/metrics.mjs";
+import { buildReport, renderReport } from "../lib/stats.mjs";
 import { bare, git, makeProject, makeRepo, writeFile } from "./helpers.mjs";
 
 const PASS = "exit 0";
@@ -811,7 +813,10 @@ test("a command that can't be started never blocks and is never recorded as a pa
       /^harness: lint did not run test ✓ · not a pass, but the stop is allowed\. lint: could not start: .*E2BIG.*\.$/,
     );
     assert.equal(metrics.outcome, "not-run");
-    assert.deepEqual(metrics.stages.map((s) => [s.name, s.ran, s.filesChecked]), [["lint", false, 0], ["typecheck", false, 0], ["test", true, 1]]);
+    assert.deepEqual(
+      metrics.stages.map((s) => [s.name, s.ran, s.result, s.filesChecked]),
+      [["lint", false, "not-run", 0], ["typecheck", false, "skipped", 0], ["test", true, "pass", 1]],
+    );
     assert.match(logs.join("\n"), /lint stage did not run/);
   }
   assert.equal(later.runs(), 5, "nothing was fingerprinted, so each stop checks again");
@@ -922,4 +927,34 @@ test("session scope: a snapshot that becomes usable during a run doesn't mark th
   assert.equal((await stop(root)).verdict.kind, "notice");
   assert.ok(existsSync(join(root, dir, name)), "the check ran and restored it");
   assert.equal(savedState(root).fingerprint, null);
+});
+
+/** Enough long paths that a `{files}` command is split. */
+const longList = (root) => {
+  const long = "d".repeat(200);
+  for (let i = 0; i < 600; i++) writeFile(root, `${long}/${long.slice(0, 100)}${i}.ts`, "x");
+};
+const HANG = `node -e "setTimeout(() => {}, 30000)"`;
+
+test("a whole-project command that hangs blocks, though an earlier entry of its stage was split", async () => {
+  const root = repo({ test: ["true {files}", HANG] }, { timeoutSec: 3 });
+  longList(root);
+  const { verdict, metrics } = await stop(root);
+  assert.equal(verdict.kind, "block");
+  assert.match(verdict.reason, /the test stage failed; it timed out after 3s/);
+  assert.equal(metrics.stages.find((s) => s.name === "test").result, "timeout");
+});
+
+test("stats: a stage that did not run is not a failure caught, and is shown as not run", async () => {
+  const root = repo({ lint: `node -e "if (!require('fs').existsSync('fixed')) setTimeout(() => {}, 30000)" -- {files}`, test: "test -f fixed" }, { timeoutSec: 1 });
+  longList(root);
+  const input = { cwd: root, session_id: "s1" };
+  const quiet = { log: () => {} };
+  assert.equal((await runHook("Stop", input, quiet)).output.decision, "block");
+  const blocked = buildReport(readMetrics(root), { scope: "last" });
+  assert.equal(blocked.sessions[0].stages.find((s) => s.name === "lint").state, "not-run");
+  assert.match(renderReport(blocked), /^stages {18}lint did not run · /m);
+  writeFile(root, "fixed", "");
+  assert.equal((await runHook("Stop", { ...input, stop_hook_active: true }, quiet)).output.decision, undefined);
+  assert.deepEqual(buildReport(readMetrics(root), { scope: "last" }).sessions[0].caught, { total: 1, byStage: { test: 1 } });
 });

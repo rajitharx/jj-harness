@@ -190,8 +190,10 @@ test("every registered policy's function name maps to a metrics policy id (runHo
 
 test("a gate run whose checks couldn't run keeps its outcome", () => {
   const root = makeProject();
-  recordMetric(root, { event: "Stop", policy: "verify-gate", outcome: "not-run", changedFiles: 1, attempt: 1, stages: [] }, quiet);
-  assert.equal(readMetrics(root)[0].outcome, "not-run");
+  const stages = [{ name: "lint", configured: true, ran: false, result: "not-run", filesChecked: 0, ms: 5 }];
+  recordMetric(root, { event: "Stop", policy: "verify-gate", outcome: "not-run", changedFiles: 1, attempt: 1, stages }, quiet);
+  const [entry] = readMetrics(root);
+  assert.deepEqual([entry.outcome, entry.stages], ["not-run", stages]);
 });
 
 test("inherited names are not policies", () => {

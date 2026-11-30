@@ -184,7 +184,8 @@ class StageLog {
     const ran = !result.skipped && !result.notRun;
     this.#ran.set(stage, {
       ran,
-      result: result.skipped ? "skipped" : result.ok ? "pass" : result.timedOut ? "timeout" : result.notRun ? "skipped" : "fail",
+      // `notRun` first: a batched timeout is not a finding, so stats mustn't count it as one.
+      result: result.skipped ? "skipped" : result.notRun ? "not-run" : result.ok ? "pass" : result.timedOut ? "timeout" : "fail",
       filesChecked: ran ? Math.min(result.checkedCount ?? this.changedFiles, this.changedFiles) : 0,
       ms,
     });

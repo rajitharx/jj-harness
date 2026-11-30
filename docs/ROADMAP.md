@@ -846,7 +846,10 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - Over-checks: files brought in by pull, merge, rebase, reset or branch switch; edits by the user or a concurrent session; nested repositories and files past the limits, which are always in scope.
 - After `/clear`, failing work the previous session left isn't checked until it changes; commits it made aren't mentioned.
 - Whole-project commands still read left-out files and can fail because of them.
-- A large change set that fits in one command can still run a stage past `stopGate.timeoutSec`, which blocks (up to `maxAttempts` a turn) for the rest of the session. Not fixed: a hanging test looks the same.
+- A command that hangs inside a file list split over several runs is allowed, not blocked (with the "did not run" notice and no recorded pass). The same goes for a hang that follows split entries which used over half of the stage's limit.
+- A large change set that fits in one command can still run a stage past `stopGate.timeoutSec`, which blocks (up to `maxAttempts` a turn) for the rest of the session. Not fixed: a hanging test looks the same. Likewise an unsplit command that follows split entries which used under half the limit.
+- `stats` coverage can read 100% from the stages that ran while another did not run; the stage line and `final: not-run` say so.
+- `stats` counts a failure as caught only when a later run passes, so one fixed in a session whose later runs are all `not-run` isn't counted.
 - A batched command runs more than once, so a tool that judges the whole list (a coverage threshold, "no related tests" as an error) may fail on a share of it. Batches stop at the first failure.
 - A shell that starts but can't run the tool (exit 126 or 127) still blocks, as before.
 - A stage reported as not run saves no fingerprint, so every later stop runs the checks again, up to the stage's time limit.
@@ -859,3 +862,9 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - A block reason says when `HEAD` moved a file, and asks the agent to tell the user before editing code it didn't write.
 - README names every source of a `fork` start. Tests added for submodules, file and directory swaps, and a snapshot that appears during a run (the lost-snapshot case already had one).
 - Verified: `npm test` 780/780. The reviewer's scripts: 15,000 files pass in one stop; the submodule and file-to-directory paths are listed as deleted; all three block reasons keep the warning and aren't truncated. Removing the fingerprint guard fails both snapshot-change tests.
+
+**Review round 2** (PR #20, two blocking, both in the not-run path)
+- **Hang after a split entry (blocking).** One split entry made every later timeout in the stage "not run", so a hanging whole-project command was allowed. Now the entry that timed out decides: it was split, or split entries before it used over half of the stage's limit.
+- **`stats` caught (blocking).** A batched timeout was logged as `timeout` and counted as a failure caught. It is now logged as `not-run`, and `stats` shows the stage as `did not run`.
+- Known gaps, README and rationale say plainly that a hang inside a split list is allowed. The CHANGELOG no longer says `verify` is unchanged, only that it picks files as before.
+- Verified: `npm test` 783/783. The reviewer's `probe3.mjs` blocks the mixed-entry hang and counts only the test failure as caught.
