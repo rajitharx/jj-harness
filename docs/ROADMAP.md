@@ -778,28 +778,30 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 **Shipped**
 - The parser reads an unquoted redirection as a word of its own (`bash>log` is `bash`, `>log`; `>|` is no longer a pipe) and records it. A segment now has `argv` (arguments without redirections and their targets) and `redirects`. Redirections before the command are skipped, so `| 2>&1 bash` is a shell.
 - Whether a shell reads stdin, its `-c` script and the `cat` stages are all read from `argv`. `-` ends a shell's options like `--`, `/dev/stdin` as the script file is stdin, `--rcfile` and `--init-file` take a value, and a `#` ends the shell's arguments. Here-strings come from `redirects`, so their order among other redirections doesn't matter.
-- `force-push-main` and `delete-main` read a push's arguments without its redirections (`git push -f origin 2>&1` on `main` is blocked). The word after `>!` is kept, since bash passes it to git.
+- `force-push-main` and `delete-main` read a push's arguments without its redirections (`git push -f origin 2>&1` on `main` is blocked). Bash and zsh read `>! word` differently, so these rules and the `-c` check try both: the word as an argument and as the file.
+- After a here-string, an argument that may expand to nothing (`$FLAGS`, `$(…)`) isn't taken for the shell's script file. `rm-rf-dangerous` removes backslashes from the targets `echo` or `printf` feeds `xargs`, as `xargs` does.
 - A command that is only a redirection stays in its pipeline, so `destructive-sql` still sees its here-string.
 - `echo` and `printf` text fed to a shell is checked with `\n` read as a new line, including `echo` without `-e` (not with `-E`). `echo` text is also still checked as written. A `printf` format is reused while arguments remain (`printf '%s\n' true 'rm -rf /'`); `%b` arguments are expanded, `%s` arguments aren't.
 - Inside double quotes, a backslash is dropped only before `$`, a backtick, `"`, `\` or a new line, as in a POSIX shell, so `printf "true\n…"` keeps its `\n`.
 - The regex that trimmed trailing `\n` could backtrack quadratically; it is now a loop.
 
-**Verified:** `npm test`: 691/691 passing, with new must-block and must-allow tables (and push cases on a `main` and a feature branch) and long inputs (many redirections, long digit and operator runs, recycled `printf` formats) that each finish within 1 s. Shell behaviour was checked with harmless `echo` markers: bash runs the piped or here-stringed text with `-`, `2>&1`, `>log`, `>|` and a recycled format; `sh`, `dash` and `zsh` expand `\n` in `echo` without `-e`, while `bash` doesn't; zsh still reads the pipe when the shell also has `< file`. The new cases were not run against the previous guard.
+**Verified:** `npm test`: 721/721 passing, with new must-block and must-allow tables (and push cases on a `main` and a feature branch) and long inputs (many redirections, long digit and operator runs, recycled `printf` formats) that each finish within 1 s. Shell behaviour was checked with harmless `echo` markers: bash runs the piped or here-stringed text with `-`, `2>&1`, `>log`, `>|` and a recycled format; `sh`, `dash` and `zsh` expand `\n` in `echo` without `-e`, while `bash` doesn't; zsh still reads the pipe when the shell also has `< file`. The new cases were not run against the previous guard.
 
 **Changes from the sketch**
 - The checklist covers `\n` in `printf` and `echo -e`; `echo` without `-e` is covered too (found in review).
 - Piped text is checked even when the shell's stdin is also redirected from a file (`… | bash < file`): bash reads only the file, but zsh reads both.
 - Redirections are split in the parser, not only for the shell checks, so other rules also see `rm -rf />log`, `git push -f origin main>log` and `2>/dev/null rm -rf /`.
-- Some commands blocked before are now allowed, because a shell doesn't run them as they were read:
+- Some commands blocked before are now allowed. These, because a shell doesn't run them as they were read:
   - a backslash the shell keeps inside double quotes (`rm -rf "\/"` names no real target);
-  - a script file, `-c` or `-n` after a here-string (`bash <<< '…' script.sh`);
+  - a script file or `-n` after a here-string (`bash <<< '…' script.sh`), or a `-c` script there that doesn't read it;
   - `>|`, which was read as a pipe (`curl … >| sh` writes a file);
   - a redirect's target as an argument (`git push -f origin > main` on a feature branch);
   - a `printf` format reused over its arguments joining words (`printf 'rm -rf %s' / x` writes `rm -rf /rm -rf x`).
+- Two more are newly allowed although a shell does run the here-string, both with options after it: `bash <<< '…' -c bash`, where the child shell reads it, and `zsh <<< '…' --emulate sh`.
 
 **Known gaps** (apart from the first, from reading the code; not run)
 - A redirect set apart by a space on the producer or on a `cat` stage is taken to mean nothing is piped, but zsh (multios) writes to both: `echo '…' > f | bash` runs the text in zsh and is allowed. This was already true before this step.
-- `… | source /dev/stdin` isn't followed, nor is text from a group or subshell (`{ echo '…'; } | bash`), a heredoc passed through `cat`, or a script after a zsh long option with a value (`zsh --emulate sh`).
+- `… | source /dev/stdin` isn't followed, nor is text from a group or subshell (`{ echo '…'; } | bash`), a heredoc passed through `cat`, or a script fed to a shell given a zsh long option with a value (`zsh --emulate sh`) or a `-c` script that starts another shell (`bash -c bash`).
 - Only `\n` and `\\` are expanded: a tab, octal or hex escape isn't, and neither is `$'…\n…'` in a here-string or `-c` script.
 - A comment is read as ordinary words outside the shell check, so on `main`, `git push -f # note` takes `#` for the remote and is allowed. This was already true before this step.
 - A recycled `printf` format is expanded to about 100,000 characters at most; the arguments are still checked as text.
@@ -809,3 +811,8 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - A redirected `tee` stopped passing text on (`… | tee copy > log | bash`), though zsh pipes it. Only a redirected `cat` stops now.
 - Non-blocking, also fixed: a redirect attached to the producer's last word (`'…'>log | bash`) and `bash <<< '…' /dev/stdin` were newly allowed.
 - A further pass for newly allowed commands, by reading the code, found two more, now fixed: a comment after a here-string (`bash <<< '…' # note`) and a here-string with no command piped to a database client.
+
+**Review round 2** (PR #19, three newly allowed commands, found by reading the code)
+- A variable or substitution after a here-string was taken for the script file (`bash <<< '…' $FLAGS`).
+- `>!` was only read as zsh does, so `git push -f >! origin main` was allowed and `bash >! -c '…'` wasn't checked.
+- `echo "\/" | xargs rm -rf` kept the backslash that `xargs` removes.

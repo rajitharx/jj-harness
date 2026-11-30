@@ -28,6 +28,8 @@ const RM_DANGEROUS = new Set([
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
 // Names a shell can be given for the script file that is its own stdin.
 const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+// An argument known only at run time (`$FLAGS`, `$(…)`), which may expand to nothing.
+const MAY_VANISH = /^[-+]?[$`]/;
 // A redirection operator starting at `<` or `>`: `>`, `>>`, `>&`, `>|`, `<&`, `<>`, zsh's `>!`.
 const REDIRECT_OP = /[<>](?:>(?!\())?(?:&(?!&)|(?<=>)\||!(?=\s|$))?/y;
 // Longest text a recycled `printf` format is expanded to.
@@ -39,7 +41,7 @@ const DOWNLOAD_SUBST = /(?:\$\(|`|<\()\s*(?:\S*\/)?(?:curl|wget)\b/;
  * The rule table. `scope` says what `test` receives:
  * - "command":  the raw command string
  * - "pipeline": an array of segments joined by `|` (a pipeline between `&&`, `||`, `;`, `&`, newlines)
- * - "segment":  one simple command { cmd, args, argv, words, redirects, heredocs, subs, viaXargs }, wrappers stripped
+ * - "segment":  one simple command { cmd, args, argv, readings, words, redirects, heredocs, subs, viaXargs }, wrappers stripped
  * Every test also gets `ctx`, whose `branch()` lazily reads the current git branch.
  * `id` is the rule's name in the metrics log (`harness stats`): keep it stable and free of the command.
  * @type {{ id: string, scope: "command"|"pipeline"|"segment", test: (x: any, ctx: Ctx) => boolean, reason: string }[]}
@@ -54,7 +56,10 @@ const RULES = [
         const targets = operands(s.args);
         // `echo / | xargs rm -rf`: the targets arrive on stdin from the previous command.
         const prev = pipeline[k - 1];
-        if (s.viaXargs && (prev?.cmd === "echo" || prev?.cmd === "printf")) targets.push(...operands(prev.args));
+        if (s.viaXargs && (prev?.cmd === "echo" || prev?.cmd === "printf")) {
+          // `xargs` removes backslashes itself: `echo '\/' | xargs rm -rf` deletes `/`.
+          targets.push(...operands(prev.args).map((t) => t.replace(/\\(.)/g, "$1")));
+        }
         return targets.some(isDangerousRmTarget);
       }),
     reason:
@@ -63,20 +68,18 @@ const RULES = [
   {
     id: "force-push-main",
     scope: "segment",
-    test: (segment, ctx) => {
-      const push = segment.cmd === "git" && parsePush(gitArgs(segment));
-      return !!push && pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.force || t.plus));
-    },
+    test: (segment, ctx) =>
+      pushes(segment).some((push) => pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.force || t.plus))),
     reason:
       "force-pushing to main/master rewrites shared history. Push to a feature branch and open a PR, or use `git revert` to undo commits on main.",
   },
   {
     id: "delete-main",
     scope: "segment",
-    test: (segment, ctx) => {
-      const push = segment.cmd === "git" && parsePush(gitArgs(segment));
-      return !!push && pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.delete || t.src === ""));
-    },
+    test: (segment, ctx) =>
+      pushes(segment).some((push) =>
+        pushTargets(push, ctx).some((t) => isProtectedBranch(t.dst) && (push.delete || t.src === "")),
+      ),
     reason: "deleting main/master on the remote breaks everyone using it. Delete feature branches only, and ask the user to change protected branches.",
   },
   {
@@ -92,11 +95,13 @@ const RULES = [
   {
     id: "run-download-in-shell",
     scope: "segment",
-    test: ({ cmd, args, argv }) => {
+    test: ({ cmd, args, readings }) => {
       if (cmd === "eval" || cmd === "source" || cmd === ".") return args.some((a) => DOWNLOAD_SUBST.test(a));
       if (!SHELLS.has(cmd)) return false;
-      const script = shellScriptArg(argv);
-      return (script !== null && DOWNLOAD_SUBST.test(script)) || args.some((a) => a.startsWith("<(") && DOWNLOAD_SUBST.test(a));
+      return (
+        shellScripts(readings).some((script) => DOWNLOAD_SUBST.test(script)) ||
+        args.some((a) => a.startsWith("<(") && DOWNLOAD_SUBST.test(a))
+      );
     },
     reason:
       "running a download through a shell runs unreviewed remote code. Download to a file, inspect it, then run it.",
@@ -217,14 +222,10 @@ function check(command, depth, ctx) {
 }
 
 /** Command lines a segment runs besides itself: substitutions, `bash -c`, `eval`, a heredoc fed to a shell. */
-function nestedCommands({ cmd, args, argv, subs, heredocs }) {
+function nestedCommands({ cmd, args, readings, subs, heredocs }) {
   const out = [...subs];
   if (cmd === "eval") out.push(args.join(" "));
-  if (SHELLS.has(cmd)) {
-    const script = shellScriptArg(argv);
-    if (script !== null) out.push(script);
-    out.push(...heredocs);
-  }
+  if (SHELLS.has(cmd)) out.push(...shellScripts(readings), ...heredocs);
   return out;
 }
 
@@ -236,7 +237,10 @@ function nestedCommands({ cmd, args, argv, subs, heredocs }) {
  */
 function stdinScripts(pipeline, i) {
   const { cmd, argv, redirects } = pipeline[i];
-  if (!SHELLS.has(cmd) || !shellReadsStdin(argv)) return [];
+  if (!SHELLS.has(cmd)) return [];
+  // After a here-string, a word that may vanish isn't taken for a script file: `bash <<< '…' $FLAGS`.
+  const hereAt = redirects.find((r) => r.op === "<<<")?.argAt ?? argv.length;
+  if (!shellReadsStdin(argv.filter((a, k) => k < hereAt || !MAY_VANISH.test(a)))) return [];
   const out = redirects.filter((r) => r.op === "<<<" && r.target !== undefined).map((r) => r.target);
   // Walk back over pass-through stages: `echo '…' | cat | bash`.
   let j = i - 1;
@@ -348,6 +352,11 @@ function shellReadsStdin(own) {
   return explicitStdin || !sawFile;
 }
 
+/** The `-c` scripts a shell may run, over each way its redirections can be read. */
+function shellScripts(readings) {
+  return [...new Set(readings.map(shellScriptArg))].filter((script) => script !== null);
+}
+
 /** The script string of `sh -c '…'` (any flag cluster containing `c`, e.g. `-lc`), or null. */
 function shellScriptArg(args) {
   const i = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
@@ -355,13 +364,16 @@ function shellScriptArg(args) {
 }
 
 /**
- * @typedef {{ fd: string, op: string, glued?: boolean, target?: string }} Redirect
- *   `fd` is `""`, digits or `&`; `glued` means nothing separates it from the word before
+ * @typedef {{ fd: string, op: string, glued?: boolean, target?: string, argAt?: number }} Redirect
+ *   `fd` is `""`, digits or `&`; `glued` means nothing separates it from the word before;
+ *   `argAt` counts the words of `argv` before it
  * @typedef {{ words: string[], redirects: Map<number, Redirect>, heredocs: string[], subs: string[] }} RawSegment
  *   `redirects` is keyed by the index in `words` of the word that holds the operator
  * @typedef {{ words: string[], heredocs: string[], subs: string[], redirects: Redirect[],
- *   cmd: string | null, args: string[], argv: string[], viaXargs: boolean }} Segment
- *   `args` is every word after the command; `argv` leaves out redirections and their targets
+ *   cmd: string | null, args: string[], argv: string[], readings: string[][], viaXargs: boolean }} Segment
+ *   `args` is every word after the command; `argv` leaves out redirections and their targets.
+ *   `readings` is `argv`, plus bash's version where it differs: bash passes the word after
+ *   `>!` to the command, while zsh (and `argv`) takes it as the file
  */
 
 /**
@@ -579,19 +591,25 @@ function readHeredocBody(command, pos, { delim, strip }) {
 function toSegment(raw) {
   /** @type {number[]} where the words that aren't redirections sit in `raw.words` */
   const at = [];
+  /** @type {number[]} the same as bash reads them: the word after `>!` is one of them */
+  const bashAt = [];
   const redirects = [];
   for (let k = 0; k < raw.words.length; k++) {
-    const r = raw.redirects.get(k);
+    let r = raw.redirects.get(k);
     if (!r) {
       at.push(k);
+      bashAt.push(k);
       continue;
     }
+    r = { ...r, argAt: at.length };
     const attached = raw.words[k].slice(raw.words[k].indexOf(r.op) + r.op.length);
     const separate = r.op === "<<<" || attached === "";
     // `> log`: the target is the next word, unless that is another redirection.
     if (!separate) redirects.push({ ...r, target: attached });
-    else if (k + 1 < raw.words.length && !raw.redirects.has(k + 1)) redirects.push({ ...r, target: raw.words[++k] });
-    else redirects.push(r);
+    else if (k + 1 < raw.words.length && !raw.redirects.has(k + 1)) {
+      redirects.push({ ...r, target: raw.words[++k] });
+      if (r.op.endsWith("!")) bashAt.push(k);
+    } else redirects.push(r);
   }
   const words = at.map((k) => raw.words[k]);
   const base = { words: raw.words, heredocs: raw.heredocs, subs: raw.subs, redirects };
@@ -612,8 +630,12 @@ function toSegment(raw) {
       if (wrapper === "timeout" && /^\d+(?:\.\d+)?[smhd]?$/.test(words[i] ?? "")) i++;
     } else break;
   }
-  if (i >= words.length) return { ...base, cmd: null, args: [], argv: [], viaXargs };
-  return { ...base, cmd: basename(words[i]), args: raw.words.slice(at[i] + 1), argv: words.slice(i + 1), viaXargs };
+  if (i >= words.length) return { ...base, cmd: null, args: [], argv: [], readings: [[]], viaXargs };
+  for (const r of redirects) r.argAt -= i + 1; // from words before it to `argv` words before it
+  const argv = words.slice(i + 1);
+  const bashArgv = bashAt.filter((k) => k > at[i]).map((k) => raw.words[k]);
+  const readings = bashArgv.length > argv.length ? [argv, bashArgv] : [argv];
+  return { ...base, cmd: basename(words[i]), args: raw.words.slice(at[i] + 1), argv, readings, viaXargs };
 }
 
 function isRecursiveForce(args) {
@@ -648,15 +670,6 @@ function isDangerousRmTarget(target) {
   return RM_DANGEROUS.has(t) || /^\.\.(?:\/\.\.)+(?:\/\*)?$/.test(t); // ../.., ../../*
 }
 
-/**
- * A git command's arguments without its redirections. The word after `>!` is kept: zsh
- * reads it as the file, but bash passes it to git.
- * @param {Segment} segment
- */
-function gitArgs({ argv, redirects }) {
-  return [...argv, ...redirects.filter((r) => r.op.endsWith("!") && r.target !== undefined).map((r) => r.target)];
-}
-
 // git options that take a separate value before the subcommand.
 const GIT_GLOBAL_ARG_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
 // git push options that take a separate value.
@@ -683,6 +696,11 @@ function parsePush(args) {
   }
   push.refspecs = positional.slice(1); // the first positional is the remote
   return push;
+}
+
+/** The pushes a segment may run, over each way its redirections can be read. */
+function pushes({ cmd, readings }) {
+  return cmd === "git" ? readings.map(parsePush).filter((push) => push !== null) : [];
 }
 
 /**
