@@ -168,14 +168,14 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 
 ## Next implementation step
 
-Finish `dogfood-monorepo` (follow-up 2; checklist in [the roadmap](../ROADMAP.md)), so it covers the final code. It should include a `stats --escapes` run on that repository after some gate passes: pass records, links and `gh` results haven't been seen from live sessions.
+None is planned: every roadmap step is done, `dogfood-monorepo` last. What it left open, none of it scheduled (details in [the roadmap](../ROADMAP.md)): a person using the harness in an interactive session; live compaction and forks; an escape linked from CI or a review in a real project; test commands where dependencies aren't installed, and file filters that miss non-source files tests read; `harness-init` replacing a `CLAUDE.md` block that has no config behind it.
 
 The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
 
 Follow-ups, from the ROADMAP known gaps (their numbers are kept because the completion log cites them):
 
-1. ~~**Track escapes.**~~ Done: see "Tracking escapes". Still open: no link from live use yet, pull request conversation comments and non-Actions CI aren't read, pass records don't travel between checkouts, and a report that beats the gate pass isn't linked. Don't read coverage as quality, or an empty escape list as safety.
-2. **Finish the dogfood.** On a real monorepo (OnLah), the gate, format-on-edit, `harness:test-writer`, `harness:reviewer` and the `review`, `verify`, `stats`, `plan` and `handoff` skills have run (see the ROADMAP's `dogfood-monorepo` entry). Still to try: `/harness:ship`, `harness-init` as a skill, and an interactive session. Open from it: file filters that miss non-source files tests read, and test commands that may fail where dependencies aren't installed (untried).
+1. ~~**Track escapes.**~~ Done: see "Tracking escapes". Still open: the only link from live use is a `git` revert in a made-up workspace; pull request conversation comments and non-Actions CI aren't read, pass records don't travel between checkouts, and a report that beats the gate pass isn't linked. Don't read coverage as quality, or an empty escape list as safety.
+2. ~~**Finish the dogfood.**~~ Done: `harness-init` as a skill, `ship`, and interactive sessions (driven by a script through a pseudo-terminal) ran on the final code, after the gate, agents and other skills had run on OnLah. A real session's gate pass was linked after a revert. Still open: see "Next implementation step".
 3. ~~**Scope the Stop gate to the session's own changes.**~~ Done: see "Scoping the gate to the session". Still open: commits that left the checked-out tree aren't checked, a fallback session misses mid-session commits, and a large change set that fits in one command can still time a stage out on every turn.
 4. ~~**Close the cheapest guard gaps**~~ Done: scripts piped or here-stringed into a shell are checked, `allowPaths` exempts exact paths such as `.env.example`, and `**/.git/**` is protected.
 5. ~~**Fit Claude Code's 10,000-character hook-string cap.**~~ Done: `runHook` caps reasons and context at 9,500 characters. The reference doesn't say whether `reason` shares the cap, so it uses the same limit. A monorepo's session context is still the likeliest to approach it.

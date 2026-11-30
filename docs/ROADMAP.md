@@ -20,7 +20,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | guards | Close the cheapest guard gaps (`allowPaths`, stdin scripts, nested `.git`) | ✅ |
 | 0.3.0 | Release `stats`, `cap` and `guards`; fix stale README monorepo limitation | ✅ |
 | docker-tests | `harness-init` warns about .NET tests that need Docker | ✅ |
-| dogfood-monorepo | Dogfood the gate, agents and skills on a real monorepo (finished last) | 🟡 |
+| dogfood-monorepo | Dogfood the gate, agents and skills on a real monorepo (finished last) | ✅ |
 | second-runner | `harness-init` warns about a second JavaScript test runner | ✅ |
 | 0.3.1 | Release the two `init` warnings, with review follow-ups | ✅ |
 | roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
@@ -140,14 +140,14 @@ Release 0.1.1: the PR #6 review's doc fixes and a visible Stop gate.
 - [x] `harness-init` notes a .NET test project that references Testcontainers, and names the test projects that don't
 - [x] Table-driven fixtures: `.sln`, `.slnx`, lone project, no-note cases, paths outside the directory
 
-## dogfood-monorepo: gate, agents and skills on a real monorepo 🟡
+## dogfood-monorepo: gate, agents and skills on a real monorepo ✅
 
 The open items run last, after `guard-redirects`, `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, so they cover the final code.
 
 - [x] `harness-init` dry run on a .NET and Node monorepo
 - [x] Format-on-edit and the Stop gate against real changes
 - [x] `harness:test-writer`, `/harness:review` (with `harness:reviewer`), `/harness:verify`, `/harness:stats`, `/harness:plan`, `/harness:handoff`
-- [ ] `/harness:ship`
+- [x] `/harness:ship` (headless; it opened this step's own PR)
 - [x] `/harness:harness-init` as a skill (only its CLI was run)
 - [x] The same in an interactive session (the agents and skills ran headlessly), driven by a script through a pseudo-terminal, not used by a person
 
@@ -956,11 +956,11 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 
 ### dogfood-monorepo: the final code (2026-12-01)
 
-**Setup.** The plugin under test was this repository's working tree (`--plugin-dir`, shown as `harness@inline` 0.3.1), plus a throwaway plugin that only logged hook input. Claude Code 2.1.332, Sonnet 5.5, normal (`manual`) permission mode, narrow `--allowedTools`, `--setting-sources project,local --strict-mcp-config`, so no user settings, user plugins or MCP servers. The only installed copy of the harness (0.3.0) is scoped to the original OnLah checkout: in the clone, whose settings enable it, Claude Code logged that it "isn't installed", so only the copy under test ran. Everything ran in throwaway directories: a clone of OnLah with its remote removed and its harness config deleted, and an npm workspace made for this (a solution-style `tsconfig.json`, a package three levels down, 450 directories without a manifest, a local bare repository as remote, TypeScript 5.6.3 copied from a local install).
+**Setup.** The plugin under test was this repository's working tree (`--plugin-dir`, shown as `harness@inline` 0.3.1), plus a throwaway plugin that only logged hook input. Claude Code 2.1.332, Sonnet 5.5, normal (`manual`) permission mode, narrow `--allowedTools`, `--setting-sources project,local --strict-mcp-config`, so no user settings, user plugins or MCP servers. The only installed copy of the harness (0.3.0) is scoped to the original OnLah checkout: in the clone, whose settings enable it, Claude Code logged that it "isn't installed", so only the copy under test ran. Apart from `ship`, which ran in this repository, everything ran in throwaway directories: a clone of OnLah with its remote removed and its harness config deleted, and an npm workspace made for this (a solution-style `tsconfig.json`, a package three levels down, 450 directories without a manifest, a local bare repository as remote, TypeScript 5.6.3 copied from a local install).
 
 **Verified**
 - `npm test`: 1021/1021 passing (998 on `main`).
-- `/harness:harness-init` as a skill (headless, two turns on the clone): it ran the dry run, reported the three packages with the Testcontainers and second-runner notes, tried the commands, said none was verified (the run's allowlist refused `dotnet`; no `node_modules`), asked its questions, then ran `init --write`, edited the config to the answers and ran `init --write` again. `verify`, `protectedPaths` and `blockedCommands` matched the config that had been deleted. The gate then showed `no checks ran`.
+- `/harness:harness-init` as a skill (headless, two turns on the clone): it ran the dry run, reported the three packages, raised the Docker and second-runner problems, tried the backend commands only, said none was verified (the run's allowlist refused `dotnet`; it found no `jest`, `vitest` or `tsc` installed), asked its questions, then ran `init --write`, edited the config to the answers and ran `init --write` again. `verify`, `protectedPaths` and `blockedCommands` matched the config that had been deleted. The gate then showed `no checks ran`.
 - Interactive sessions, **typed by a script through a Python pseudo-terminal; no person used them**. The script accepted the workspace trust prompt for the fixture and answered "No" to every permission prompt.
   - Hooks: SessionStart, both guards (a force-push to `main` and an edit of `.env` were denied; the remote and the file were unchanged), format-on-edit (4/4 ok), and the Stop gate.
   - Session scope with real SessionStart input (`source` `startup`, and `clear` after `/clear`; `resume` in the headless run kept the first snapshot): a file left dirty before the session, which would have failed lint, was left out and named. A commit made mid-turn was checked: the gate blocked it on lint three times (the agent wouldn't go against the instruction that caused the failure), gave up and said so, and passed after the follow-up commit, leaving one pass record. After `/clear` it said nothing had changed in the session and one earlier file was left out.
@@ -968,9 +968,9 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - **A live pass was linked.** After reverting the two commits, `stats --escapes --offline` showed the revert of the fix as `linked` (1/1 files) and the revert of the first commit, whose `price.js` never passed, as `partly` (1/2 files), both to that session's pass.
 - Workspaces: on the fixture, `main` dropped the deep package ("match 457 directories; only the first 400"); the fixed code proposes it. The proposed typecheck passed, failed with TS2322 on a bad line, wrote no file, and `npx` found the root's `tsc` from the package directory (npm; not pnpm or yarn).
 - Reproduced outside a session: after a hashing timeout, a clean filter that only sleeps keeps running.
-- `/harness:ship`: not covered by this entry yet.
+- `/harness:ship` (headless, this repository, this branch): it ran `verify --base main` and reported `nothing ran`, not a pass (this repository has no harness config), staged the 25 changed files by path, committed with `git commit -F`, pushed, opened [PR #23](https://github.com/rajitharx/jj-harness/pull/23) and didn't merge. It then tried `npm test`, as `CLAUDE.md` asks, was refused by the allowlist, and said in the PR body that it hadn't seen a pass. The box was ticked in a commit after that one.
 
-**Cost** (Claude Code's own figures): `harness-init` $0.29, the interactive sessions $0.63 and $0.40. A first `harness-init` attempt was refused by the account's 5-hour usage limit before any model call and was run again after the reset.
+**Cost** (Claude Code's own figures, about $1.53 in all): `harness-init` $0.29, the interactive sessions $0.63 and $0.40, `ship` $0.21. A first `harness-init` attempt was refused by the account's 5-hour usage limit before any model call and was run again after the reset.
 
 **Found and fixed**
 - `**` in a workspace pattern could drop real packages: the 400 cap counted directories without a manifest (review leftover, confirmed on the fixture).
@@ -985,14 +985,15 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 
 **Changes from the sketch:** the dogfood ran on a clone of OnLah and a made-up workspace, not on OnLah itself.
 
-**Denials** (none worked around): in `harness-init`, a compound `init; echo …; git show …`, `git log …`, `dotnet build … && dotnet test …` and `dotnet test`. In the interactive sessions, four reviewer commands (a `cat` loop, `verify --base` with `; echo` appended, the lint script, an inline `node` probe) and one test-writer command (`cd … && cat …; git diff`). The agents carried on with allowed tools and reported what they couldn't run.
+**Denials** (none worked around): in `harness-init`, a compound `init; echo …; git show …`, `git log …`, `dotnet build … && dotnet test …` and `dotnet test`. In the interactive sessions, four reviewer commands (a `cat` loop, `verify --base` with `; echo` appended, the lint script, an inline `node` probe) and one test-writer command (`cd … && cat …; git diff`). In `ship`, `npm test`. The sessions carried on with allowed tools and reported what they couldn't run.
 
 **Known gaps**
 - No person has used an interactive session. `harness-init` and `ship` didn't run in one.
+- `ship` wasn't seen refusing on `main`, meeting a protected file, filling a PR template or stopping on a failed check.
 - The wording fixes above came out of these sessions and are covered by tests only; the one-command instruction was seen followed by `verify`, and not re-run for the reviewer or the test-writer.
 - Compaction, forks and `--continue` weren't tried live. Neither were `pnpm`, `yarn`, Cargo, `go.work` or a solution-style project in a real repository.
 - Escapes: no live link from CI or a review (the fixture has no GitHub remote), and no link in a real project.
-- On the clone, `dotnet`, `jest` and `vitest` commands weren't run, so the earlier question of how they behave without installed dependencies is still open, as are file filters that miss non-source files tests read.
+- On the clone, no session ran `dotnet`, `jest` or `vitest` commands, so the earlier question of how they behave without installed dependencies is still open, as are file filters that miss non-source files tests read.
 - `harness-init` with a `CLAUDE.md` harness block but no config replaces the block with its proposal, which here would have lost better commands; the dry run only says `would update`. The model noticed and asked.
 - `.harness/` files count toward the gate's fingerprint, so writing a plan or a handoff note re-ran the checks on an unchanged test file.
 - In a workspace whose root has no tools, the root still gets a "No related-test command" note.
