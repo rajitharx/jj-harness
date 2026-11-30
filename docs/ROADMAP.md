@@ -24,6 +24,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | second-runner | `harness-init` warns about a second JavaScript test runner | ✅ |
 | 0.3.1 | Release the two `init` warnings, with review follow-ups | ✅ |
 | roadmap-plan | Plan the remaining steps and record open decisions; fix stale README limitations | ✅ |
+| guard-redirects | Close the `bash -`, redirect and literal `\n` bypasses of piped-script checks | ⬜ |
 | session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ⬜ |
 | monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ⬜ |
 | escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ⬜ |
@@ -141,7 +142,7 @@ Release 0.1.1: the PR #6 review's doc fixes and a visible Stop gate.
 
 ## dogfood-monorepo: gate, agents and skills on a real monorepo 🟡
 
-The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, so they cover the final code.
+The open items run last, after `guard-redirects`, `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, so they cover the final code.
 
 - [x] `harness-init` dry run on a .NET and Node monorepo
 - [x] Format-on-edit and the Stop gate against real changes
@@ -163,9 +164,17 @@ The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape
 
 ## roadmap-plan: plan the remaining steps ✅
 
-- [x] A table row and a checklist for `session-scope-gate`, `monorepo-gaps` and `escape-tracking`; `dogfood-monorepo` marked to finish last
-- [x] README "Known limitations" matches the `guards` step; doubled comma in the hooks table fixed
+- [x] A table row and a checklist for `guard-redirects`, `session-scope-gate`, `monorepo-gaps` and `escape-tracking`; `dogfood-monorepo` marked to finish last
+- [x] README "Known limitations" matches the `guards` step and lists the bypasses found in review; doubled comma in the hooks table fixed
+- [x] README Quickstart describes the repository as public
 - [x] Rationale: the two open questions recorded as decided by default; the order of the next steps
+
+## guard-redirects: close the piped-script bypasses ⬜
+
+- [ ] A shell given `-` still reads stdin: `echo 'rm -rf /' | bash -` is blocked
+- [ ] Redirects on the shell aren't read as its script file: `… | sh 2>&1`, `… | bash > log`, `… | bash 2>/dev/null` and `… | bash &> log` are blocked, as is a redirect before a here-string (`bash 2>&1 <<< 'rm -rf /'`)
+- [ ] A literal `\n` in `printf` or `echo -e` text separates commands: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are blocked
+- [ ] Table-driven must-block and must-allow cases (a real script file with a redirect, such as `echo x | bash script.sh > log`, stays allowed); README, the `guards` known gaps, CHANGELOG and rationale
 
 ## session-scope-gate: check only the session's changes ⬜
 
@@ -655,6 +664,10 @@ The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape
 - Only `echo`/`printf` (optionally through `cat`/`tee`) are followed into a shell. Other producers (`python -c … | sh`, `cat file | bash`, `base64 -d | sh`) and quoting forms such as `echo "$VAR"` are not inspected.
 - `echo 'rm -rf /' | bash --rcfile x` is allowed: a long option's value is read as the script file.
 - `allowPaths` entries are trusted as written; there's no warning for a broad glob like `.env*`.
+- Found in the PR #18 review, fix planned in `guard-redirects`:
+  - `echo 'rm -rf /' | bash -` is allowed: `-` is read as the script file.
+  - A redirect on a shell that reads the pipe is read as the script file, so `| sh 2>&1`, `| bash > log` and `| bash 2>/dev/null` are allowed. So is a redirect before a here-string (`bash 2>&1 <<< 'rm -rf /'`); after it, the command is blocked.
+  - A literal `\n` inside the text isn't treated as a new line: `printf 'true\nrm -rf /' | bash` and `echo -e 'true\nrm -rf /' | bash` are allowed.
 
 ### 0.3.0: Release and doc fix (2026-11-24)
 
@@ -747,7 +760,7 @@ The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape
 ### roadmap-plan: plan the remaining steps (2026-11-30)
 
 **Shipped**
-- Rows and unticked checklists for `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, to be done in that order, then the open `dogfood-monorepo` items.
+- Rows and unticked checklists for `guard-redirects`, `session-scope-gate`, `monorepo-gaps` and `escape-tracking`, to be done in that order, then the open `dogfood-monorepo` items.
 - README: the "Known limitations" lines about `echo '…' | bash` and `.env.example` now describe the `guards` behaviour; a doubled comma in the hooks table is gone.
 - Rationale: both open questions recorded as decided by default (made during an unattended run, reversible by the user), the order of the next steps, the plugin icon deferred, and no release tags without the user's go-ahead.
 
@@ -757,3 +770,8 @@ The open items run last, after `session-scope-gate`, `monorepo-gaps` and `escape
 
 **Known gaps**
 - The new checklists are plans: none of their behaviour is designed in detail or built yet.
+
+**Review round 1** (PR #18, one blocking)
+- The README Quickstart said the repository is private; it is public. It now says HTTPS needs no account or token, and the checkout command uses the HTTPS URL. Checked: `gh repo view` reports `PUBLIC`, and an anonymous clone succeeds. With Claude Code 2.1.332, an empty config directory, no git credentials and a stub `ssh` that always fails, `claude plugin marketplace add`, `install`, `marketplace update` and `update` succeeded from a shell over HTTPS. `/plugin` inside a session wasn't tried.
+- The suggested sentence that `/plugin` installs and plugin updates don't fall back to HTTPS was left out. The host-marketplace docs say it about a `github` plugin source; this plugin's source is `./`, inside the marketplace clone. The README gives `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` as the remedy if SSH still fails.
+- Non-blocking: more bypasses added to the README limitation and the `guards` known gaps, each confirmed by calling `guardBash`, with the fix planned as `guard-redirects`. Rationale follow-up 1 no longer says the recorded fingerprint serves escape tracking.

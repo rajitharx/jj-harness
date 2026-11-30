@@ -20,14 +20,14 @@ From the marketplace:
 /plugin install harness@jj-harness
 ```
 
-The repository is private, so Claude Code clones it with your normal git credentials: an SSH key loaded in `ssh-agent`, or for HTTPS, `gh auth login` plus `gh auth setup-git` (or another credential helper that doesn't prompt). A `GITHUB_TOKEN` in the environment isn't enough on its own; it only works through a credential helper. For `owner/repo` sources, Claude Code probes `ssh -T git@github.com` and clones over SSH when that works. When the probe or the SSH clone fails, adding the marketplace falls back to HTTPS, and so does `claude plugin install` from a shell. Installs from `/plugin` inside a session and plugin updates don't fall back, so on a machine with no GitHub SSH key, set `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`. It skips the probe and always clones over HTTPS.
+The repository is public, so cloning it over HTTPS needs no GitHub account or token. For `owner/repo` sources, Claude Code probes `ssh -T git@github.com` and clones over SSH when that works. When the probe or the SSH clone fails, it clones over HTTPS. If adding, installing or updating still fails over SSH, set `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`. It skips the probe and always clones over HTTPS.
 
-Background auto-update is off by default for this marketplace. Turn it on under `/plugin` → **Marketplaces** → `jj-harness`. It uses the same credentials and never prompts. Without it, update by hand: `/plugin marketplace update jj-harness` in a session, or `claude plugin marketplace update jj-harness` and then `claude plugin update harness@jj-harness` in a shell (restart Claude Code to apply).
+Background auto-update is off by default for this marketplace. Turn it on under `/plugin` → **Marketplaces** → `jj-harness`. It never prompts, so over SSH the key must be loaded in `ssh-agent`. Without it, update by hand: `/plugin marketplace update jj-harness` in a session, or `claude plugin marketplace update jj-harness` and then `claude plugin update harness@jj-harness` in a shell (restart Claude Code to apply).
 
 Or run it straight from a checkout, without installing:
 
 ```sh
-git clone git@github.com:rajitharx/jj-harness.git
+git clone https://github.com/rajitharx/jj-harness.git
 claude --plugin-dir ./jj-harness
 ```
 
@@ -220,7 +220,7 @@ The log is local: it stays in `.harness/state/` (which ignores itself in git), i
 
 The full lists are the "Known gaps" of each step in [`docs/ROADMAP.md`](docs/ROADMAP.md#completion-log). The main ones:
 
-- The guards are pattern matching, not a sandbox. Variables (including `echo "$VAR" | bash`), aliases, encoded commands and scripts written to a file and then run get past `guard-bash`. Text piped into a shell is checked only when it comes from `echo` or `printf` (also through `cat` or `tee`), as is a here-string (`bash <<< '…'`); `cat file | bash`, `python -c … | sh`, `base64 -d | sh` and a shell given a long option with a value (`echo '…' | bash --rcfile x`) aren't.
+- The guards are pattern matching, not a sandbox. Variables (including `echo "$VAR" | bash`), aliases, encoded commands and scripts written to a file and then run get past `guard-bash`. Text piped into a shell is checked only when it comes from `echo` or `printf` (also through `cat` or `tee`), as is a here-string (`bash <<< '…'`); `cat file | bash`, `python -c … | sh`, `base64 -d | sh` and a shell given a long option with a value (`echo '…' | bash --rcfile x`) aren't. These also get past: `echo '…' | bash -`; a redirect on a shell that reads the pipe (`| sh 2>&1`, `| bash > log`, `| bash 2>/dev/null`) or one before a here-string (`bash 2>&1 <<< '…'`); and commands separated by a literal `\n` in `printf` or `echo -e` text (`printf 'true\nrm -rf /' | bash`), which isn't read as a new line.
 - "Changed files" means everything uncommitted, including work from before the session, so the gate can block on someone else's in-progress change. Work committed mid-turn isn't checked by the gate.
 - Related-test quality depends on the tool (see above). Rust has no related-test mode, so `harness-init` proposes no test command for it.
 - `harness-init` finds monorepo packages only in the root's subdirectories and in children of `apps/`, `packages/` and `services/`, not from workspace globs such as `pnpm-workspace.yaml`. Within one directory only the first stack with commands is proposed.
