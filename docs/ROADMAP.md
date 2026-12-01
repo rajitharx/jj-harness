@@ -28,6 +28,7 @@ Status key: ⬜ not started · 🟡 in progress · ✅ done
 | session-scope-gate | Stop gate checks only the session's changes, including mid-session commits | ✅ |
 | monorepo-gaps | Workspace globs, inherited root tool dependencies and solution-style `tsconfig.json` | ✅ |
 | escape-tracking | Link later reverts, fix-ups, CI failures and review findings to the gate pass that covered the change | ✅ |
+| 0.4.0 | Release `guard-redirects`, `session-scope-gate`, `monorepo-gaps`, `escape-tracking` and the final dogfood fixes | ✅ |
 
 ## 0. Scaffold and design sketch ✅
 
@@ -201,6 +202,14 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - [x] Network access stays out of the hooks; where `gh` runs, `network.hosts` in `plugin.json` and the privacy rules are updated to match
 - [x] `stats` shows escapes beside coverage, says when a source couldn't be read, and still gives no single effectiveness percentage
 - [x] Table-driven tests with stub `git` history and `gh` output; README, CHANGELOG and rationale
+
+## 0.4.0: release ✅
+
+- [x] Version 0.4.0 in `plugin.json` and `package.json`; the marketplace entry sets none
+- [x] CHANGELOG: `[0.4.0]` with the behaviour changes first, an empty Unreleased heading and updated compare links
+- [x] README version references, tag example and "Known limitations" checked against the code
+- [x] ROADMAP and rationale
+- [x] `npm test` and `claude plugin validate .` pass
 
 ## Completion log
 
@@ -1004,3 +1013,25 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - The entry says the implementing agent sent the interactive prompts, and why the `harness-init` result matched the deleted config.
 - Added a test for the limit of 5,000 matched directories checked for a manifest; the CHANGELOG says the directory limits can still leave packages out. The rationale counts both live links.
 - No new nested sessions. `npm test`: 1023/1023 passing.
+
+### 0.4.0: Release (2026-12-01)
+
+**Shipped**
+- Version 0.4.0 in `plugin.json` and `package.json` (minor: `stats --escapes`, workspace detection, and a Stop gate that picks files differently). It releases `guard-redirects`, `session-scope-gate`, `monorepo-gaps`, `escape-tracking` and the `dogfood-monorepo` fixes.
+- CHANGELOG: Unreleased became `[0.4.0]`, opening with the behaviour changes. Two entries that fixed workspace detection before it was ever released (the `**` cap and the quoted Cargo key) are folded into its Added entry. The check that can't be done moved to Changed. A missing entry was added for the commands `guard-bash` newly allows. The hashing limit is described per round, two to a gate run. Compare links updated.
+- README: version line, tag example, two "this version" phrases now name 0.4.0, and the TypeScript known limitation also names packages only a workspace file lists, which get no typecheck when they reference other projects.
+
+**Verified**
+- `npm test`: 1023/1023 passing.
+- `claude plugin validate .` (Claude Code 2.1.333; CI pins 2.1.330) passes with the two expected warnings (root `CLAUDE.md`, no icon) and lists `api.github.com` as a declared host. `claude plugin validate --strict .claude-plugin/marketplace.json` passes.
+- `guardBash` and `guardPaths` called directly, 0.3.1 against this code: the piped-text bypasses in the README's guard limitation are still allowed (aliases, encoded commands and scripts written then run weren't probed), `.env.example` is blocked by default and allowed with `allowPaths`, and the commands the CHANGELOG calls newly blocked or newly allowed changed that way. With harmless `echo` markers, bash and zsh 5.9 do run the three newly allowed here-string forms.
+- `detectProject` on temporary fixtures: no typecheck for a referencing package under a workspace-only path, `tsc --noEmit` kept for one found by layout, and the quiet flags for a root solution and a workspace-only `composite` package.
+- The other "Known limitations" lines were compared with the code by reading it, apart from agent and skill behaviour and Windows, which weren't checked.
+
+**Changes from the sketch:** none; docs and version only.
+
+**Known gaps**
+- No person has used the harness in an interactive session. The interactive runs were driven by the implementing agent, and `harness-init` and `ship` ran headlessly only.
+- No escape from CI or a review has been linked from a real session. The live links are two `git` reverts in a made-up workspace.
+- No live session was run for this release, and upgrading an installed 0.3.x wasn't tried. Compaction and forks are still untried live.
+- The `harness--v0.4.0` tag and GitHub release aren't created in this change; they wait for the user's go-ahead after the merge. Until the tag exists, the changelog's 0.4.0 and Unreleased compare links don't resolve. The version bump on `main` is what installed copies update to, tag or not.

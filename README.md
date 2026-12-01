@@ -9,7 +9,7 @@ A reusable agent harness for Claude Code, shipped as a plugin. Install it once a
 - **Stats**: records what the harness did in each session and reports how much of a change its checks covered and what they caught (`harness stats`), and on request what was reported later: reverts, CI failures and review findings (`stats --escapes`).
 - **Agents**: `reviewer` (read-only, verified findings only) and `test-writer` (tests in the project's style, related tests only).
 
-Version 0.3.1. See [`CHANGELOG.md`](CHANGELOG.md), the per-step log in [`docs/ROADMAP.md`](docs/ROADMAP.md) and the design in [`docs/design/rationale.md`](docs/design/rationale.md). Needs Node ≥22 on `PATH`; there are no dependencies to install.
+Version 0.4.0. See [`CHANGELOG.md`](CHANGELOG.md), the per-step log in [`docs/ROADMAP.md`](docs/ROADMAP.md) and the design in [`docs/design/rationale.md`](docs/design/rationale.md). Needs Node ≥22 on `PATH`; there are no dependencies to install.
 
 ## Quickstart
 
@@ -141,7 +141,7 @@ Uncommitted work that was there before the session and hasn't been touched is **
 
 **`/clear` starts a new session.** Work the previous one left uncommitted, failing or not, is now earlier work and left out until it changes; work it committed isn't mentioned at all. Run `/harness:verify` (with `--base <ref>` for commits), or resume the old session with `/resume`, to check it. Resuming and compaction keep the session's first snapshot.
 
-**When in doubt, more is checked.** Without a usable snapshot the gate checks every file that differs from `HEAD`, and commits made mid-turn are not seen. That happens when a session was resumed or compacted without one (it started before this version, or its snapshot was pruned), in a forked or branched session (the hooks reference also gives `source: "fork"` to `/fork` and to a conversation moved to the background), when the plugin was loaded mid-session, when the snapshot can't be read or its commit is gone, outside git, and when the stop comes from another project root (such as a worktree Claude entered). Files over 16 MB, files past 128 MB or 5,000 entries (1 MB) in one snapshot, and nested repositories are always checked.
+**When in doubt, more is checked.** Without a usable snapshot the gate checks every file that differs from `HEAD`, and commits made mid-turn are not seen. That happens when a session was resumed or compacted without one (it started before 0.4.0, or its snapshot was pruned), in a forked or branched session (the hooks reference also gives `source: "fork"` to `/fork` and to a conversation moved to the background), when the plugin was loaded mid-session, when the snapshot can't be read or its commit is gone, outside git, and when the stop comes from another project root (such as a worktree Claude entered). Files over 16 MB, files past 128 MB or 5,000 entries (1 MB) in one snapshot, and nested repositories are always checked.
 
 When `HEAD` moves, only the two commits' trees are compared, so detached heads, shallow clones and a project in a repository subdirectory work, and an unborn `HEAD` counts as an empty tree. That means:
 
@@ -245,7 +245,7 @@ A link means a gate pass recorded the same file content. It is a correlation, no
 checks missed the problem; no link isn't proof that nothing got past them.
 ```
 
-**Pass records.** Each passing Stop-gate run adds a line to `.harness/state/passes.jsonl`: the time, the session, the stages that passed, and for each file a passing stage covered, a hash of its path and git blob id. A file whose content changed while the checks ran isn't recorded. Matching is by content, not commit id, because the gate often passes before the commit exists, and squash merges, rebases and amends give new ids: the same content at the same path still matches, and content that changed after the pass (an amend, a merge with other edits to the file) doesn't. Only changes checked since this version can be linked.
+**Pass records.** Each passing Stop-gate run adds a line to `.harness/state/passes.jsonl`: the time, the session, the stages that passed, and for each file a passing stage covered, a hash of its path and git blob id. A file whose content changed while the checks ran isn't recorded. Matching is by content, not commit id, because the gate often passes before the commit exists, and squash merges, rebases and amends give new ids: the same content at the same path still matches, and content that changed after the pass (an amend, a merge with other edits to the file) doesn't. Only changes checked by 0.4.0 or later can be linked.
 
 **Events.**
 
@@ -332,7 +332,7 @@ The full lists are the "Known gaps" of each step in [`docs/ROADMAP.md`](docs/ROA
 - A large change set (after a pull or a branch switch) can make a stage run past `stopGate.timeoutSec`. If its file list fits in one command, that is an ordinary timeout: it blocks, up to `maxAttempts` on each turn that stops, for the rest of the session. A new session, or a longer limit, ends it.
 - Related-test quality depends on the tool (see above). Rust has no related-test mode, so `harness-init` proposes no test command for it.
 - `harness-init` reads workspace files at the project root only, and only the parts [listed above](#monorepos-and-typescript). Within one directory only the first stack with commands is proposed.
-- A TypeScript project that references other projects gets no typecheck under a solution-style root, since checking it means building them. Elsewhere an existing `tsc --noEmit` proposal is kept: with `composite` or `incremental` it writes a `.tsbuildinfo` file (a note gives the flags that stop it), and with references to unbuilt projects it fails.
+- A TypeScript project that references other projects gets no typecheck under a solution-style root, or in a package only a workspace file lists, since checking it means building them. Elsewhere an existing `tsc --noEmit` proposal is kept: with `composite` or `incremental` it writes a `.tsbuildinfo` file (a note gives the flags that stop it), and with references to unbuilt projects it fails.
 - `.env.example` is protected by the defaults (it matches `.env.*`). To let the agent edit it, list it in `allowPaths`.
 - Agent and skill behaviour can only be checked by use; the tests cover their structure. The reviewer's read-only rule is enforced by its tool list plus instructions (Bash can still write).
 - Quoting is POSIX-shell. Windows is untested.
@@ -360,5 +360,5 @@ claude plugin validate . # official manifest, skill, agent and hook checks
    gh release create harness--v<version> --verify-tag --title "harness v<version>" --notes-file <changelog excerpt>
    ```
 
-   `claude plugin tag` takes the version from `plugin.json`. It compares it with the marketplace entry's version only when the entry sets one, and ours deliberately doesn't, so `test/release.test.mjs` is what keeps `plugin.json` and `package.json` in step. It refuses a dirty working tree or a tag that already exists (unless `--force`), then creates the `{name}--v{version}` tag (`harness--v0.3.1`).
+   `claude plugin tag` takes the version from `plugin.json`. It compares it with the marketplace entry's version only when the entry sets one, and ours deliberately doesn't, so `test/release.test.mjs` is what keeps `plugin.json` and `package.json` in step. It refuses a dirty working tree or a tag that already exists (unless `--force`), then creates the `{name}--v{version}` tag (`harness--v0.4.0`).
 5. Users with auto-update on get it in the background. Others run `/plugin marketplace update jj-harness`, or `claude plugin marketplace update jj-harness` and then `claude plugin update harness@jj-harness` (see [Quickstart](#quickstart)).
