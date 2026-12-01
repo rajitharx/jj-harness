@@ -168,7 +168,7 @@ B is the base. From A I kept generating `CLAUDE.md` into the project, because pr
 
 ## Next implementation step
 
-None is planned: every roadmap step is done, `dogfood-monorepo` last. What it left open, none of it scheduled (details in [the roadmap](../ROADMAP.md)): a person using the harness in an interactive session; `harness-init` and `ship` in an interactive session (both ran headlessly only); live compaction and forks; an escape linked from CI or a review in a real project; test commands where dependencies aren't installed, and file filters that miss non-source files tests read; `harness-init` replacing a `CLAUDE.md` block that has no config behind it.
+0.4.0 releases everything up to `dogfood-monorepo`. After its release PR is merged, tag `harness--v0.4.0` and create the GitHub release (README, "Release checklist" step 4), once the user gives the go-ahead. No roadmap step is planned after that. What is still open, none of it scheduled (details in [the roadmap](../ROADMAP.md)): a person using the harness in an interactive session; `harness-init` and `ship` in an interactive session (both ran headlessly only); live compaction and forks; an escape linked from CI or a review in a real project; test commands where dependencies aren't installed, and file filters that miss non-source files tests read; `harness-init` replacing a `CLAUDE.md` block that has no config behind it.
 
 The plugin icon (follow-up 8) waits until a public-directory submission is planned. Releases aren't tagged without the user's go-ahead.
 
