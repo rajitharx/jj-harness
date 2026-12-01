@@ -806,11 +806,11 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
   - `>|`, which was read as a pipe (`curl … >| sh` writes a file);
   - a redirect's target as an argument (`git push -f origin > main` on a feature branch);
   - a `printf` format reused over its arguments joining words (`printf 'rm -rf %s' / x` writes `rm -rf /rm -rf x`).
-- Three more are newly allowed although a shell does run the here-string, all with options after it: `bash <<< '…' -c bash`, where the child shell reads it, `zsh <<< '…' --emulate sh`, and a zsh digit option (`zsh <<< '…' -1`).
+- More are newly allowed although a shell does run the here-string, all with options after it: any `-c` script that itself reads or hands on stdin (such as `bash <<< '…' -c bash`, where the child shell reads it, or `-c '. /dev/stdin'`), and zsh with `--emulate sh` or a digit option (`zsh <<< '…' -1`).
 
 **Known gaps** (apart from the first, from reading the code; not run)
 - A redirect set apart by a space on the producer or on a `cat` stage is taken to mean nothing is piped, but zsh (multios) writes to both: `echo '…' > f | bash` runs the text in zsh and is allowed. This was already true before this step.
-- `… | source /dev/stdin` isn't followed, nor is text from a group or subshell (`{ echo '…'; } | bash`), a heredoc passed through `cat`, or a script fed to a shell given a zsh long option with a value (`zsh --emulate sh`) or a `-c` script that starts another shell (`bash -c bash`).
+- `… | source /dev/stdin` isn't followed, nor is text from a group or subshell (`{ echo '…'; } | bash`), a heredoc passed through `cat`, or a script fed to a shell given a zsh long option with a value or a digit option (`zsh --emulate sh`, `zsh -1`) or a `-c` script that itself reads or hands on stdin (`bash -c bash`, `bash -c '. /dev/stdin'`).
 - Only `\n` and `\\` are expanded: a tab, octal or hex escape isn't, and neither is `$'…\n…'` in a here-string or `-c` script.
 - A comment is read as ordinary words outside the shell check, so on `main`, `git push -f # note` takes `#` for the remote and is allowed. This was already true before this step.
 - A recycled `printf` format is expanded to about 100,000 characters at most; the arguments are still checked as text.
@@ -1035,3 +1035,9 @@ The open items run last, after `guard-redirects`, `session-scope-gate`, `monorep
 - No escape from CI or a review has been linked from a real session. The live links are two `git` reverts in a made-up workspace.
 - No live session was run for this release, and upgrading an installed 0.3.x wasn't tried. Compaction and forks are still untried live.
 - The `harness--v0.4.0` tag and GitHub release aren't created in this change; they wait for the user's go-ahead after the merge. Until the tag exists, the changelog's 0.4.0 and Unreleased compare links don't resolve. The version bump on `main` is what installed copies update to, tag or not.
+
+**Review of the release** (PR #24, three findings, fixed after the merge and before the tag)
+- The CHANGELOG undercounted the here-string forms `guard-bash` newly allows: any `-c` script that reads or hands on stdin gets through, not only `-c bash`. The `guard-redirects` entry and the README limitation had the same gap, and the limitation also missed the zsh digit option.
+- "The metrics log is unchanged" was true only of pass records: the release adds `excludedFiles` and `not-run` to that log.
+- "Never a hook" for network use now carries the partial-clone caveat, in the CHANGELOG and the README.
+- Checked by calling `guardBash` (the forms are allowed, a plain here-string and a plain pipe are blocked) and by running the same forms with `echo ran` markers from zsh and bash, which all ran. The partial-clone fetch itself wasn't reproduced.
